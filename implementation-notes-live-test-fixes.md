@@ -27,7 +27,11 @@
 - An edition's version is a hash of the book, not its file time, so a fresh computer doesn't send old editions again.
 - Form pages send `Referrer-Policy: same-origin`. With `no-referrer`, browsers report a form's origin as "null" and the origin check would refuse it.
 
+- Switched over on 2026-12-26: GitHub makes the editions and the login item is gone. The queue as it was before is in `data/before-github-2026-12-26/`. To go back: `gh variable set EDITION_ON --body no`, then `edition.py install`; anything GitHub has used or saved since is only in the Cloudflare queue.
+- Snowflake is paused in the sources list. Its official feed (snowflake.com/feed/) has whole posts but is mostly marketing.
+
 ## Surprises / gotchas
+- The live sources page has a narrow text box; the fix is only styling but needs a deployment, so a Cloudflare sign-in.
 - Snowflake answers 403 to the program since 2026-12-25, for its list and its posts. A site that refuses is now asked once a day and its posts keep their tries.
 - PlanetScale's category link sits above the article, outside the title's block, so `has_label` also accepts a `/category/` link in a short line just before it.
 - Readability dropped headings whose id held words like "tool" or "comment", headings that link to themselves (all of PlanetScale's), and short bulleted lists with links. `prepare` now guards all three.

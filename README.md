@@ -78,6 +78,10 @@ From then on the commands `save`, `remove`, `topup` and `build` on that computer
     gh workflow run edition.yml -f task=topup                       # add more to today's, up to the limits
     gh workflow run edition.yml -f task=remove -f url=https://...   # take an article out of today's
 
+    gh workflow run edition.yml -f task=test-write                  # check that GitHub can write the queue; puts it back as it was
+
+The home Wi-Fi address stops working after `uninstall`; read from the Cloudflare address instead.
+
 GitHub emails you when a run fails, and a morning with nothing to read counts as a failure. Cloudflare keeps the queue
 of each of the last 10 days, at `/upload/state/<date>` for whoever has the upload token.
 
