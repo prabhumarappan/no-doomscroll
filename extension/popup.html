@@ -6,7 +6,6 @@
 <main id="article" hidden>
   <h1 id="title"></h1>
   <p id="site"></p>
-  <button id="save">Save for tomorrow</button>
 </main>
 <form id="setup" hidden>
   <h1>Connect to your edition</h1>
@@ -15,6 +14,8 @@
   <button>Connect</button>
 </form>
 <p id="note" role="status"></p>
-<p id="after"><button id="undo" class="link" hidden>Undo</button> <a id="read" target="_blank">Open my edition</a></p>
+<button id="save" hidden>Save for tomorrow</button>
+<button id="remove" hidden>Remove article</button>
+<p id="after"><button id="undo" class="link" hidden>Undo</button> <a id="list" target="_blank">See saved articles</a> <a id="read" target="_blank">Open my edition</a></p>
 <script type="module" src="popup.js"></script>
 </html>

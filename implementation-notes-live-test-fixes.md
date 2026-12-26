@@ -30,11 +30,22 @@
 - Switched over on 2026-12-26: GitHub makes the editions and the login item is gone. The queue as it was before is in `data/before-github-2026-12-26/`. To go back: `gh variable set EDITION_ON --body no`, then `edition.py install`; anything GitHub has used or saved since is only in the Cloudflare queue.
 - Snowflake is paused in the sources list. Its official feed (snowflake.com/feed/) has whole posts but is mostly marketing.
 
-- The browser extension has its own key, which only saves and undoes. The reading password would open everything, and a copy in the browser is easier to lose.
+- The browser extension has its own key, for saving, removing and undoing. The reading password would open everything, and a copy in the browser is easier to lose.
 - `/api/save` sends no CORS headers. The extension doesn't need them (it has permission for the address), and without them other websites can't use it.
+- KV allows 1,000 list calls a day on the free plan. The Saved page uses three, and the extension two per fetch.
 - The 200 limit stops a leaked key from filling the storage, but saving and undoing over and over could still use up the day's free writes. `edition.py save-key` ends a leaked key.
 
+- Saved page: the Worker can't read the SQLite queue, so each run writes a summary (`saved` in KV) and the page adds the inbox to it. The summary names what the run took (`done`), so leftovers or lagging lists don't show an article twice.
+- Removing writes a request (`removal:<fingerprint>`) that the next run applies, even for an inbox save, because a run may have just taken it. Saves and removals are applied in the order they were asked for.
+- Undoing a removal makes a new inbox entry with the old date rather than only dropping the request. It works even if the job has already applied it.
+- The green icon compares fingerprints on the computer. Asking the Worker about each page would have sent it the browsing history. The list is fetched while browsing, not on a timer, so no `alarms` permission.
+- `cloudflare/address.js` and `extension/address.js` must stay identical; a test checks it.
+- Job and Worker can be updated in either order: the job ignores a 404 for the new addresses. Both mixes were run.
+- Prabhu asked on 2026-12-26 to stay signed in to Cloudflare after the next sign-in. Use only the scopes in README.md. To sign out: `cd cloudflare && npx wrangler logout`. The sign-in is kept in `~/Library/Preferences/.wrangler/config/`, outside the repository; it should be readable only by this user (`chmod 600`).
+
 ## Surprises / gotchas
+- Cloudflare KV lists lagged about 30 seconds behind in a live check; reading one entry by name did not. So saving, removing and undoing check the entry itself, the browser remembers its own removals for two minutes (a cookie), and the extension its own changes.
+- Saving an article again after three failed tries did nothing, because it still counted as waiting. Fixed.
 - Snowflake answers 403 to the program since 2026-12-25, for its list and its posts. A site that refuses is now asked once a day and its posts keep their tries.
 - PlanetScale's category link sits above the article, outside the title's block, so `has_label` also accepts a `/category/` link in a short line just before it.
 - Readability dropped headings whose id held words like "tool" or "comment", headings that link to themselves (all of PlanetScale's), and short bulleted lists with links. `prepare` now guards all three.

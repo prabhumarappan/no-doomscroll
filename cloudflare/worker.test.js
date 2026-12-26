@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
+import { readFile } from "node:fs/promises";
+import { clean, mark } from "./address.js";
 import worker from "./worker.js";
 
 const basic = (who) => ({ Authorization: "Basic " + Buffer.from(who).toString("base64") });
@@ -375,4 +377,166 @@ test("the signed-in page shows the save key once there is one", async () => {
   assert.ok((await (await ask("/", READER)).text()).includes('href="/connect"'));
   assert.equal((await ask("/connect")).status, 401);
   assert.match((await ask("/copy.js", READER)).headers.get("Content-Type"), /javascript/);
+});
+
+// ---------- saved articles ----------
+
+const iso = (daysAhead, clock = "17:00:00.000Z") => new Date(Date.now() + daysAhead * 86400000).toISOString().slice(0, 11) + clock;
+const ny = (daysAhead = 0) => new Date(Date.now() + daysAhead * 86400000).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+const tell = (summary) => ask("/upload/saved", MAC, { method: "PUT", body: JSON.stringify({ day: ny(), waiting: [], failed: [], delivered: [], done: [], ...summary }) });
+const view = async (headers = {}) => (await ask("/saved", { ...READER, ...headers })).text();
+const tick = () => new Promise((r) => setTimeout(r, 3));           // people don't do two things in one millisecond
+const removals = async () => (await ask("/upload/removals", MAC)).json();
+const list = async () => (await (await ask("/api/saved", SAVER)).json()).saved;
+const off = async (url, id) => ask(`/api/saved/${await mark(url)}${id ? `?id=${id}` : ""}`, SAVER, { method: "DELETE" });
+const back = async (url) => (await ask(`/api/removed/${await mark(url)}`, SAVER, { method: "DELETE" })).json();
+const QUEUED = { url: "https://b.test/later?a=1", title: "Later", minutes: 4, due: ny(3) };
+
+test("the extension and the Worker have the same rules for addresses", async () => {
+  assert.equal(await readFile(new URL("address.js", import.meta.url), "utf8"), await readFile(new URL("../extension/address.js", import.meta.url), "utf8"));
+  for (const same of ["https://A.test/x?b=1&utm_source=q&a=%20z#part", "https://a.test/x?b=1&a=+z&fbclid=2", "https://a.test:443/x?b=1&a=+z"])
+    assert.equal(clean(same), "https://a.test/x?b=1&a=+z");
+  assert.notEqual(await mark("https://a.test/x?b=1"), await mark("https://a.test/x?b=2"));
+});
+
+test("the saved page needs the password, says so when it is empty, and is linked", async () => {
+  assert.equal((await ask("/saved")).status, 401);
+  assert.match(await view(), /Nothing is waiting[^]*listed here once/);
+  for (const path of ["/", "/save"]) assert.match(await (await ask(path, READER)).text(), /href="\/saved"/);
+});
+
+test("the saved page lists the queue and the inbox together, soonest first, then the rest", async () => {
+  await publish();
+  await tell({ waiting: [QUEUED, { url: "https://c.test/x", due: "2020-01-01", trouble: "the site had a problem" }],
+    failed: [{ url: "https://f.test/x?a=1&b=2", trouble: "the site couldn't be reached" }],
+    delivered: [{ url: "https://d.test/1", title: "Old one", minutes: 2, edition: DAY }, { url: "https://d.test/2", title: "Older", edition: "2026-10-01" }] });
+  await post("/save", { url: "https://e.test/new?utm_source=x" });
+  await post("/save", { url: QUEUED.url });                          // waiting already, on its own day
+  const text = await view(), order = ["c.test/x", "e.test/new", "Later", "Couldn't be delivered", "Already delivered", "Old one", "Older"];
+  assert.deepEqual(order.map((o) => text.indexOf(o)), order.map((o) => text.indexOf(o)).sort((a, b) => a - b));
+  assert.ok(order.every((o) => text.includes(o)));
+  assert.match(text, /b\.test · 4 min · \w+day \d+ \w+</);
+  assert.match(text, /c\.test · Tomorrow/);
+  assert.match(text, /the site had a problem\. It will be tried again/);
+  assert.match(text, /href="\/save\?url=https%3A%2F%2Ff\.test%2Fx%3Fa%3D1%26b%3D2">Try again/);
+  assert.ok(text.includes(`<a href="/read/${DAY}/front.xhtml">Friday 25 December</a>`) && text.includes("Thursday 1 October</p>"));
+  assert.equal((await inbox()).length, 1);
+});
+
+test("titles and addresses are only ever shown as text", async () => {
+  env.SAVE_KEY = "save-key";
+  const nasty = `</a><script>alert(1)</script>"'&`;
+  await api({ url: "https://a.test/?q=\"><script>x</script>", title: nasty });
+  await tell({ waiting: [{ ...QUEUED, title: nasty }], failed: [{ url: "javascript:alert(1)", title: nasty, trouble: nasty }], delivered: [{ ...QUEUED, title: nasty, edition: DAY }] });
+  const text = await view();
+  assert.ok(!/<script/i.test(text) && !/href="javascript/i.test(text) && !text.includes(nasty));
+  assert.equal(text.split("&lt;script&gt;alert(1)").length - 1, 8);
+});
+
+test("a long title never makes a save fail", async () => {
+  env.SAVE_KEY = "save-key";
+  const url = "https://a.test/" + "x".repeat(880);
+  for (const title of ["é\n\u0000 ".repeat(90), "😀".repeat(300), "\ud800", 5, null, { a: 1 }, undefined]) {
+    env.EDITIONS = new KV();
+    assert.equal((await (await api({ url, title })).json()).state, "saved");
+    assert.ok(new TextEncoder().encode(JSON.stringify([...env.EDITIONS.data.values()][0].metadata)).length <= 1024);
+  }
+});
+
+test("removing from the page takes an inbox save out at once and asks the job about the queue", async () => {
+  await tell({ waiting: [QUEUED] });
+  await post("/save", { url: ARTICLE });
+  const gone = await post("/saved", { article: await mark(ARTICLE) });
+  assert.deepEqual([gone.status, gone.headers.get("Location")], [303, "/saved"]);
+  assert.deepEqual(await inbox(), []);
+  await post("/saved", { article: await mark(QUEUED.url) });
+  assert.match(await view(), /Nothing is waiting/);
+  assert.deepEqual((await removals()).map((r) => r.url).sort(), [ARTICLE, QUEUED.url]);
+  await tick();
+  await post("/save", { url: QUEUED.url });                          // changed their mind
+  assert.match(await view(), /b\.test · Tomorrow/);
+  for (const article of ["", "x", "0".repeat(24)]) assert.equal((await post("/saved", { article })).status, 303);
+  assert.equal((await removals()).length, 2);
+});
+
+test("what was removed stays away while Cloudflare's lists are behind", async () => {
+  await post("/save", { url: ARTICLE });
+  const old = await env.EDITIONS.list({ prefix: "inbox:" }), real = env.EDITIONS.list.bind(env.EDITIONS);
+  env.EDITIONS.list = async (o) => o.prefix === "inbox:" ? old : o.prefix === "removal:" ? { keys: [] } : real(o);
+  const cookie = (await post("/saved", { article: await mark(ARTICLE) })).headers.get("Set-Cookie");
+  assert.match(cookie, /HttpOnly; Secure; SameSite=Strict/);
+  assert.match(await view({ Cookie: cookie.split(";")[0] }), /Nothing is waiting/);
+  await tick();
+  await post("/save", { url: ARTICLE });                             // must not be taken for the old one
+  env.EDITIONS.list = real;
+  assert.equal((await inbox()).length, 1);
+  assert.match(await view({ Cookie: cookie.split(";")[0] }), /a\.test · Tomorrow/);
+});
+
+test("a removal the job has seen is dropped, but not a newer one for the same article", async () => {
+  await tell({ waiting: [QUEUED] });
+  await post("/saved", { article: await mark(QUEUED.url) });
+  const [first] = await removals();
+  await tick();
+  await post("/save", { url: QUEUED.url });
+  await post("/saved", { article: await mark(QUEUED.url) });
+  const [second] = await removals();
+  assert.notEqual(first.id, second.id);
+  await ask(`/upload/removals/${first.id}`, MAC, { method: "DELETE" });
+  assert.equal((await removals()).length, 1);
+  await ask(`/upload/removals/${second.id}`, MAC, { method: "DELETE" });
+  assert.deepEqual(await removals(), []);
+});
+
+test("what the job has taken no longer counts, even if it is still listed", async () => {
+  await post("/save", { url: ARTICLE });
+  await tell({ done: [(await inbox())[0].id], delivered: [{ url: ARTICLE, title: "Done", edition: ny() }] });
+  assert.match(await view(), /Nothing is waiting[^]*Done/);
+});
+
+test("the extension can tell what is on the list, and only by fingerprint", async () => {
+  env.SAVE_KEY = "save-key";
+  await tell({ waiting: [QUEUED], failed: [{ url: "https://f.test/x" }] });
+  await api({ url: ARTICLE, title: "A title" });
+  const answer = await (await ask("/api/saved", SAVER)).text();
+  assert.deepEqual(JSON.parse(answer).saved, { [await mark(QUEUED.url)]: QUEUED.due, [await mark(ARTICLE)]: ny(1) });
+  assert.ok(!/test|title|Later/i.test(answer));
+  for (const path of ["/saved", "/upload/saved", "/upload/removals"]) assert.equal((await ask(path, SAVER)).status, 401);
+  assert.equal((await post("/saved", { article: await mark(ARTICLE) }, SAVER)).status, 401);
+  for (const headers of [{}, READER, MAC]) assert.equal((await ask("/api/saved", headers)).status, 401);
+});
+
+test("the extension removes and puts back, on the same day as before", async () => {
+  env.SAVE_KEY = "save-key";
+  await tell({ waiting: [QUEUED] });
+  const { id } = await (await api({ url: ARTICLE, title: "Kept title" })).json();
+  for (const [url, day] of [[QUEUED.url, QUEUED.due], [ARTICLE, ny(1)]]) {
+    assert.equal((await (await off(url)).json()).state, "removed");
+    assert.ok(!(await mark(url) in await list()));
+    await tick();
+    assert.deepEqual((({ state, day }) => ({ state, day }))(await back(url)), { state: "restored", day });
+    assert.equal((await list())[await mark(url)], day);
+  }
+  assert.ok((await inbox()).some((i) => i.title === "Kept title" && i.id !== id));
+  assert.equal((await back(ARTICLE)).state, "taken");
+  await tell({});                                                    // the job had already applied the removal: still its day
+  assert.equal((await list())[await mark(QUEUED.url)], QUEUED.due);
+  assert.equal((await off("https://nowhere.test/")).status, 404);
+});
+
+test("a save too new to be listed can still be removed", async () => {
+  env.SAVE_KEY = "save-key";
+  const { id } = await (await api({ url: ARTICLE })).json(), real = env.EDITIONS.list.bind(env.EDITIONS);
+  env.EDITIONS.list = async () => ({ keys: [] });
+  assert.equal((await off(ARTICLE)).status, 404);
+  assert.equal((await off("https://other.test/", id)).status, 404);
+  assert.equal((await off(ARTICLE, id)).status, 200);
+  env.EDITIONS.list = real;
+  assert.deepEqual(await list(), {});
+});
+
+test("another website cannot remove an article", async () => {
+  await post("/save", { url: ARTICLE });
+  assert.equal((await post("/saved", { article: await mark(ARTICLE) }, { ...READER, Origin: "https://evil.test" })).status, 403);
+  assert.equal((await inbox()).length, 1);
 });

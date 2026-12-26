@@ -1,6 +1,8 @@
 // The daily edition on Cloudflare: the Mac uploads finished editions, and your devices read them here.
 // Every file is stored ready to send, because the free plan allows 10 ms of work per request.
 
+import { mark } from "./address.js";
+
 const DAYS = 30;                              // how long an edition stays
 const LARGEST = 24 * 1024 * 1024;             // Cloudflare's free storage takes 25 MiB per file
 const TYPES = { xhtml: "application/xhtml+xml", css: "text/css", png: "image/png", jpg: "image/jpeg" };
@@ -18,7 +20,8 @@ const DATE = String.raw`(\d{4}-\d\d-\d\d)`;
 const CSS = `body{font-family:Georgia,serif;line-height:1.55;max-width:42em;margin:0 auto;padding:1em}
 @media (prefers-color-scheme:dark){body{background:#161616;color:#ddd}a{color:#9bf}}`;   // as in edition.py
 const FORM_CSS = `:root{color-scheme:light dark}input,textarea{width:100%;box-sizing:border-box;font-size:1em;padding:.5em}input[type=number]{width:6em;display:block}
-textarea{min-height:60vh;font-family:ui-monospace,monospace;line-height:1.5}button{font-size:1em;padding:.5em 1em;margin:.5em 0}`;
+ul.saved{list-style:none;padding:0}.saved li{margin:0 0 1.2em;overflow-wrap:anywhere}.saved p{margin:.1em 0;font-size:.9em;opacity:.8}.saved form{display:inline}
+.saved button{font-size:.9em;padding:.3em .8em;margin:.3em 0}textarea{min-height:60vh;font-family:ui-monospace,monospace;line-height:1.5}button{font-size:1em;padding:.5em 1em;margin:.5em 0}`;
 const WAITING = 200;                          // most saved articles waiting at once, so a leaked key can't fill the storage
 
 const reply = (body, type = "text/html; charset=utf-8", status = 200, extra = {}) =>
@@ -120,8 +123,8 @@ const formPage = (name, inner, status = 200, extra = {}) =>
 const back = '<p><a href="/">Back</a></p>';
 
 const saveForm = (url = "", note = "", status = 200) => formPage("Save for tomorrow",
-  `<h1>Save for tomorrow</h1><p>${escaped(note)}</p><form method="post" action="/save"><input name="url" type="url" ` +
-  `required placeholder="https://" value="${escaped(url)}"><button>Save</button></form>${back}`, status);
+  `<h1>Save for tomorrow</h1><p role="status">${escaped(note)}</p><form method="post" action="/save"><input name="url" type="url" ` +
+  `required placeholder="https://" value="${escaped(url)}"><button>Save</button></form><p><a href="/saved">See saved articles</a></p>${back}`, status);
 
 function sourcesForm(text, note = "", status = 200) {
   let now = {};
@@ -139,8 +142,8 @@ function sourcesForm(text, note = "", status = 200) {
 }
 
 const connectPage = (key) => formPage("Connect the browser extension",
-  `<h1>Connect the browser extension</h1><p>Copy this key and paste it into the extension. It can only save articles; ` +
-  `it can't open anything here.</p><p><input id="key" readonly aria-label="Save key" value="${escaped(key)}">` +
+  `<h1>Connect the browser extension</h1><p>Copy this key and paste it into the extension. It can save articles, take ` +
+  `them off your list and put them back, and check whether a page is on it. It can't show your list or open anything here.</p><p><input id="key" readonly aria-label="Save key" value="${escaped(key)}">` +
   `<button id="copy">Copy</button> <span id="note" role="status"></span></p>${back}<script src="/copy.js"></script>`,
   200, { "Cache-Control": "no-store" });
 const COPY = `const key = document.getElementById("key"), note = document.getElementById("note");
@@ -156,43 +159,182 @@ document.getElementById("copy").onclick = async () => {
 
 const notMoved = () => page("Not ready", "<h1>Not ready</h1><p>The sources are still kept on the computer.</p>", 404);
 
-/** Put one article in the inbox. Listings can lag by a minute, but the job drops repeats too. */
-async function saveArticle(env, address) {
-  const url = checkAddress(address);
-  const { keys } = await env.EDITIONS.list({ prefix: "inbox:" });
-  if (keys.some((k) => k.metadata?.url === url)) return { state: "waiting" };
-  if (keys.length >= WAITING) return { state: "full" };
-  const at = new Date().toISOString(), id = `${at.replace(/\W/g, "")}-${crypto.randomUUID().slice(0, 8)}`;
-  await env.EDITIONS.put(`inbox:${id}`, "", { metadata: { url, at } });
-  return { state: "saved", id };
+// ---------- saved articles ----------
+// A save is an "inbox:" entry until the morning job takes it into its queue. Taking one off the list is a "removal:"
+// entry, which the job applies to the queue. The job writes "saved", a summary of the queue, after each run.
+// Listings can lag by a minute, but reading one entry by its name doesn't, so whatever changes the list does that.
+
+const stamp = (at) => at.replace(/\W/g, "");
+const CLOCK = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit",
+  day: "2-digit", hour: "2-digit", hourCycle: "h23" });
+/** New York's date and hour. */
+function clock(at) {
+  const part = Object.fromEntries(CLOCK.formatToParts(new Date(at)).map((p) => [p.type, p.value]));
+  return { date: `${part.year}-${part.month}-${part.day}`, hour: +part.hour };
+}
+const addDays = (day, n) => new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10);
+/** The next edition's day: today's until it is made or its morning has passed. */
+function nextDay(made) {
+  const { date, hour } = clock(Date.now());
+  return hour < 6 && !(made >= date) ? date : addDays(date, 1);
+}
+const dueOf = (at, next) => {
+  const due = addDays(clock(at).date, 1);
+  return due > next ? due : next;
+};
+
+/** What waits, what was delivered and what failed. "extra" are removals the listing may not have yet. */
+async function savedArticles(env, extra = []) {
+  const [text, inbox, removals] = await Promise.all([env.EDITIONS.get("saved"),
+    env.EDITIONS.list({ prefix: "inbox:" }), env.EDITIONS.list({ prefix: "removal:" })]);
+  const known = { waiting: [], failed: [], delivered: [], done: [], ...JSON.parse(text || "{}") };
+  const done = new Set(known.done), next = nextDay(known.day), removed = new Map(), waiting = new Map();
+  for (const [h, at] of [...removals.keys.map((k) => [k.name.slice(8), stamp(k.metadata.at)]), ...extra])
+    if (!done.has(`${h}_${at}`) && !(removed.get(h) > at)) removed.set(h, at);
+  for (const item of known.waiting) {
+    const h = await mark(item.url);
+    if (!removed.has(h)) waiting.set(h, { ...item, h, due: item.due > next ? item.due : next });
+  }
+  for (const { name, metadata: m } of inbox.keys) {
+    const id = name.slice(6), h = await mark(m.url);
+    if (done.has(id) || removed.get(h) >= stamp(m.asked ?? m.at)) continue;
+    const there = waiting.get(h);
+    if (there) (there.ids ??= []).push(id);
+    else waiting.set(h, { url: m.url, title: m.title, at: m.at, h, ids: [id], due: dueOf(m.at, next) });
+  }
+  const failed = [];
+  for (const item of known.failed) {
+    const h = await mark(item.url);
+    if (!removed.has(h) && !waiting.has(h)) failed.push({ ...item, h });
+  }
+  return { next, failed, delivered: known.delivered, waiting: [...waiting.values()].sort((a, b) => a.due < b.due ? -1 : a.due > b.due ? 1 : 0) };
+}
+
+/** One line of text, short enough for the 1024 bytes Cloudflare allows beside an entry. */
+function fitting(details) {
+  let title = [...String(details.title ?? "").replace(/[\s\p{Cc}]+/gu, " ").trim()].slice(0, 200);
+  const size = () => new TextEncoder().encode(JSON.stringify({ ...details, title: title.join("") })).length;
+  while (title.length && size() > 1000) title = title.slice(0, Math.floor(title.length * 0.8));
+  return { ...details, title: title.join("").toWellFormed() || undefined };
+}
+async function intoInbox(env, details) {
+  const id = `${stamp(details.asked ?? details.at)}-${crypto.randomUUID().slice(0, 8)}`;
+  await env.EDITIONS.put(`inbox:${id}`, "", { metadata: fitting(details) });
+  return id;
+}
+
+/** Put one article in the inbox, unless it is waiting already. */
+async function saveArticle(env, address, title) {
+  const url = checkAddress(address), h = await mark(url), { waiting, next } = await savedArticles(env);
+  const there = waiting.find((item) => item.h === h);
+  if (there && !(await env.EDITIONS.getWithMetadata(`removal:${h}`)).metadata) {
+    // The listing may still show an entry that was just deleted, so look at the entries themselves.
+    const entries = await Promise.all((there.ids ?? []).map((id) => env.EDITIONS.getWithMetadata(`inbox:${id}`)));
+    if (!there.at || entries.some((e) => e.metadata)) return { state: "waiting", day: there.due };
+  }
+  if (waiting.length >= WAITING) return { state: "full" };
+  const at = new Date().toISOString();
+  return { state: "saved", id: await intoInbox(env, { url, at, title }), day: dueOf(at, next) };
+}
+
+/** Take an article off the list. "id" is its inbox entry when it is too new to be listed. */
+async function removeArticle(env, h, id) {
+  const { waiting, failed } = await savedArticles(env);
+  let item = [...waiting, ...failed].find((i) => i.h === h);
+  if (!item && id) {
+    const { metadata } = await env.EDITIONS.getWithMetadata(`inbox:${id}`);
+    if (metadata && await mark(metadata.url) === h) item = metadata;
+  }
+  if (!item) return null;
+  const at = new Date().toISOString(), first = item.at ?? `${addDays(item.due ?? at.slice(0, 10), -1)}T17:00:00.000Z`;
+  await env.EDITIONS.put(`removal:${h}`, JSON.stringify({ at: first, title: item.title }), { metadata: { url: item.url, at } });
+  await Promise.all([...new Set([...(item.ids ?? []), ...(id ? [id] : [])])].map((i) => env.EDITIONS.delete(`inbox:${i}`)));
+  return at;
+}
+
+/** Undo that: the article goes back into the inbox with its first date, which also works if the job has been by. */
+async function putBack(env, h) {
+  const { value, metadata } = await env.EDITIONS.getWithMetadata(`removal:${h}`);
+  if (!metadata) return { state: "taken" };
+  const { at, title } = JSON.parse(value), asked = new Date().toISOString();
+  const id = await intoInbox(env, { url: metadata.url, at, asked, title });
+  await env.EDITIONS.delete(`removal:${h}`);
+  return { state: "restored", id, day: dueOf(at, nextDay(JSON.parse(await env.EDITIONS.get("saved") || "{}").day)) };
+}
+
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+function dayName(day) {
+  const d = new Date(day);
+  return `${DAY_NAMES[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+}
+
+// The browser that took something off the list remembers it for two minutes, until every listing knows.
+const justRemoved = (request) => [...(request.headers.get("Cookie") || "").matchAll(/([0-9a-f]{24})_(\d{8}T\d{9}Z)/g)]
+  .map((m) => [m[1], m[2]]).slice(-20);
+
+async function savedPage(request, env) {
+  const [{ waiting, failed, delivered }, online] = await Promise.all([savedArticles(env, justRemoved(request)), editions(env)]);
+  const days = new Set(online.map((e) => e.day)), today = clock(Date.now()).date;
+  const site = (url) => escaped(url.replace(/^https?:\/\/(www\.)?/i, "").replace(/[\/?#].*$/, ""));
+  const link = ({ url, title }) => /^https?:/i.test(url) ? `<a href="${escaped(url)}" rel="noreferrer">${escaped(title || url)}</a>` : escaped(title || url);
+  const when = (day) => day === today ? "Today" : day === addDays(today, 1) ? "Tomorrow" : dayName(day);
+  const about = (item, ...more) => `<p>${[site(item.url), item.minutes && `${+item.minutes} min`, ...more].filter(Boolean).join(" · ")}</p>`;
+  const remove = (item) => `<form method="post" action="/saved"><input type="hidden" name="article" value="${item.h}">` +
+    `<button aria-label="Remove ${escaped(item.title || item.url)}">Remove</button></form>`;
+  const list = (items, show, empty) => items.length ? `<ul class="saved">${items.map((i) => `<li>${show(i)}</li>`).join("")}</ul>` : `<p>${empty}</p>`;
+  return formPage("Saved articles", `<h1>Saved articles</h1><h2>Waiting</h2>` +
+    list(waiting, (i) => link(i) + about(i, when(i.due)) +
+      (i.trouble ? `<p>Couldn't be added yet: ${escaped(i.trouble)}. It will be tried again.</p>` : "") + remove(i),
+      `Nothing is waiting. <a href="/save">Save an article</a> and it will be in the next edition.`) +
+    (failed.length ? `<h2>Couldn't be delivered</h2>` + list(failed, (i) => link(i) + about(i) +
+      `<p>Tried three times: ${escaped(i.trouble || "the page couldn't be read")}.</p>` +
+      `<a href="/save?url=${encodeURIComponent(i.url)}">Try again</a> ${remove(i)}`) : "") +
+    `<h2>Already delivered</h2>` + list(delivered, (i) => link(i) + about(i, days.has(i.edition)
+      ? `<a href="/read/${i.edition}/front.xhtml">${dayName(i.edition)}</a>` : dayName(i.edition)),
+      "Articles you saved are listed here once they have been in an edition.") +
+    `<p>A new save can take a minute to show here.</p>${back}`);
 }
 
 /**
  * Saving from the browser extension. Its key opens only this. There are no CORS headers on purpose: the extension
- * has the browser's permission for this address, and other websites must not get in.
+ * has the browser's permission for this address, and other websites must not get in. What waits is given only as
+ * fingerprints of the addresses, so the key can't be used to read the list.
  */
-async function api(request, env, path) {
+async function api(request, env, path, url) {
   const say = (status, answer) => reply(JSON.stringify(answer), "application/json", status, { "Cache-Control": "no-store" });
   if (!await same(request.headers.get("Authorization") || "", env.SAVE_KEY && `Bearer ${env.SAVE_KEY}`))
     return say(401, { state: "refused" });
-  if (path === "/api/save" && request.method === "GET") return say(200, { state: "connected" });
-  if (path === "/api/save" && request.method === "POST") {
+  const ask = `${request.method} ${path}`;
+  if (ask === "GET /api/save") return say(200, { state: "connected" });
+  if (ask === "GET /api/saved")
+    return say(200, { state: "list", saved: Object.fromEntries((await savedArticles(env)).waiting.map((i) => [i.h, i.due])) });
+  if (ask === "POST /api/save") {
     if (Number(request.headers.get("Content-Length")) > 4000) return say(413, { state: "invalid" });
     const text = await request.text();
     if (text.length > 4000) return say(413, { state: "invalid" });
     try {
-      const answer = await saveArticle(env, String(JSON.parse(text)?.url ?? ""));
+      const sent = JSON.parse(text), answer = await saveArticle(env, String(sent?.url ?? ""), sent?.title);
       return say(answer.state === "full" ? 429 : 200, answer);
     } catch (e) {
       if (!(e instanceof RangeError || e instanceof SyntaxError)) throw e;
       return say(400, { state: "invalid" });
     }
   }
-  const id = path.match(/^\/api\/save\/([\w-]{1,60})$/)?.[1];
-  if (!id || request.method !== "DELETE") return say(404, { state: "unknown" });
-  const { metadata } = await env.EDITIONS.getWithMetadata(`inbox:${id}`);
+  let m;
+  if ((m = ask.match(/^DELETE \/api\/saved\/([0-9a-f]{24})$/))) {
+    const id = url.searchParams.get("id");
+    const at = await removeArticle(env, m[1], /^[\w-]{1,60}$/.test(id ?? "") ? id : null);
+    return at ? say(200, { state: "removed" }) : say(404, { state: "gone" });
+  }
+  if ((m = ask.match(/^DELETE \/api\/removed\/([0-9a-f]{24})$/))) {
+    const answer = await putBack(env, m[1]);
+    return say(answer.state === "taken" ? 404 : 200, answer);
+  }
+  if (!(m = ask.match(/^DELETE \/api\/save\/([\w-]{1,60})$/))) return say(404, { state: "unknown" });
+  const { metadata } = await env.EDITIONS.getWithMetadata(`inbox:${m[1]}`);
   if (!metadata) return say(404, { state: "taken" });
-  await env.EDITIONS.delete(`inbox:${id}`);
+  await env.EDITIONS.delete(`inbox:${m[1]}`);
   return say(200, { state: "undone" });
 }
 
@@ -201,6 +343,7 @@ async function forms(request, env, url) {
   const { pathname: path, origin } = url;
   if (request.method === "GET" || request.method === "HEAD") {
     if (path === "/save") return saveForm(url.searchParams.get("url") ?? "");
+    if (path === "/saved") return savedPage(request, env);
     const text = await env.EDITIONS.get("sources");
     return text === null ? notMoved() : sourcesForm(text);
   }
@@ -209,6 +352,12 @@ async function forms(request, env, url) {
   if (from && from !== origin) return reply("Refused", "text/plain", 403);
   if (Number(request.headers.get("Content-Length")) > 200000) return reply("Too large", "text/plain", 413);
   const form = new URLSearchParams(await request.text());
+  if (path === "/saved") {
+    const h = form.get("article") ?? "", at = /^[0-9a-f]{24}$/.test(h) ? await removeArticle(env, h) : null;
+    const gone = [...justRemoved(request), ...(at ? [[h, stamp(at)]] : [])].slice(-20).map((r) => r.join("_")).join(".");
+    return reply(null, "text/plain", 303, { Location: "/saved",
+      "Set-Cookie": `removed=${gone}; Path=/saved; Max-Age=120; HttpOnly; Secure; SameSite=Strict` });
+  }
   if (path === "/save") {
     try {
       const { state } = await saveArticle(env, form.get("url") ?? "");
@@ -239,7 +388,7 @@ async function home(env) {
   return page("Daily Edition", "<h1>Daily Edition</h1>" + (list.length
     ? `<h2>${list[0]}</h2><h3>Earlier</h3>` + list.slice(1).map((a) => `<p>${a}</p>`).join("")
     : "<p>The first edition hasn't arrived yet.</p>") +
-    '<hr><p><a href="/save">Save an article for tomorrow</a> · <a href="/sources">Sources</a></p>' +
+    '<hr><p><a href="/save">Save an article for tomorrow</a> · <a href="/saved">Saved articles</a> · <a href="/sources">Sources</a></p>' +
     (env.SAVE_KEY ? '<p><a href="/connect">Connect the browser extension</a></p>' : "") + (env.FEED_TOKEN
     ? `<p><a href="/feed/${env.FEED_TOKEN}/feed.xml">Read in an RSS app</a> (copy this link into the app, and keep it private)</p>`
     : ""));
@@ -312,6 +461,19 @@ async function kept(request, env, path) {
     const { keys } = await kv.list({ prefix: "inbox:" });
     return reply(JSON.stringify(keys.map((k) => ({ id: k.name.slice(6), ...k.metadata }))), "application/json");
   }
+  if (ask === "GET removals") {
+    const { keys } = await kv.list({ prefix: "removal:" });
+    return reply(JSON.stringify(keys.map((k) => ({ id: `${k.name.slice(8)}_${stamp(k.metadata.at)}`, ...k.metadata }))), "application/json");
+  }
+  if ((m = ask.match(/^DELETE removals\/([0-9a-f]{24})_(\w+)$/))) {
+    const { metadata } = await kv.getWithMetadata(`removal:${m[1]}`);
+    if (metadata && stamp(metadata.at) === m[2]) await kv.delete(`removal:${m[1]}`);    // not a newer one
+    return reply("Taken", "text/plain");
+  }
+  if (ask === "PUT saved") {
+    await kv.put("saved", await request.text());
+    return reply("Stored", "text/plain");
+  }
   if ((m = ask.match(/^DELETE inbox\/([\w-]+)$/))) {
     await kv.delete(`inbox:${m[1]}`);
     return reply("Taken", "text/plain");
@@ -358,12 +520,12 @@ export default {
       return await same(sent, env.UPLOAD_TOKEN && `Bearer ${env.UPLOAD_TOKEN}`)
         ? await kept(request, env, path) ?? upload(request, env, path) : reply("Refused", "text/plain", 401);
     }
-    if (path.startsWith("/api/")) return api(request, env, path);
+    if (path.startsWith("/api/")) return api(request, env, path, url);
     if (path.startsWith("/feed/")) return feed(request, env, path);
     if (!await mayRead(request, env))
       return page("Password needed", "<h1>Password needed</h1>", 401,
         { "WWW-Authenticate": 'Basic realm="Daily Edition", charset="UTF-8"' });
-    if (path === "/save" || path === "/sources") return forms(request, env, url);
+    if (["/save", "/saved", "/sources"].includes(path)) return forms(request, env, url);
     if (!["GET", "HEAD"].includes(request.method)) return reply("Read only", "text/plain", 405);
     if (path === "/") return home(env);
     if (path === "/connect") return env.SAVE_KEY ? connectPage(env.SAVE_KEY) : missing();

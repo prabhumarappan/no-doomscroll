@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Save for tomorrow",
-  "version": "2.0",
+  "version": "2.1",
   "minimum_chrome_version": "120",
   "description": "Saves this page or a link for your next daily edition.",
-  "permissions": ["activeTab", "contextMenus", "storage"],
+  "permissions": ["tabs", "contextMenus", "storage"],
   "host_permissions": ["https://daily.prabhum.workers.dev/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_title": "Save for tomorrow", "default_popup": "popup.html" },

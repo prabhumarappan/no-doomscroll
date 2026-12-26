@@ -10,4 +10,5 @@ input{border:1px solid var(--soft);background:transparent;color:inherit}
 :focus-visible{outline:2px solid var(--link);outline-offset:2px}
 .link{width:auto;padding:0;margin:0 1em 0 0;background:none;text-decoration:underline}
 #note:empty{display:none}#note.good{color:var(--good)}#note.bad{color:var(--bad)}#note.good::before{content:"✓ "}
+#remove{background:none;border:1px solid var(--bad);color:var(--bad)}#list{margin-right:1em}
 #after{font-size:.9em;margin:.8em 0 0}

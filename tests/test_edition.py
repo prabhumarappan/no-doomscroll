@@ -875,6 +875,7 @@ class Online:
     def __init__(self, place, monkeypatch):
         self.state, self.tag, self.sources, self.inbox, self.books, self.feed, self.log = None, "none", None, {}, {}, None, []
         self.coming, self.broken = {}, None
+        self.removals, self.summary, self.old = {}, None, False      # old: a Worker from before the saved page
         online = self
         class Take(ed.BaseHTTPRequestHandler):
             def answer(self, status=200, body=b"", **headers):
@@ -890,6 +891,10 @@ class Online:
                 online.log.append(f"{ask} {path}")
                 if online.broken and online.broken in f"{ask} {path}":
                     return self.answer(500)
+                if online.old and path.split("/")[0] in ("removals", "saved"):
+                    return self.answer(404)
+                if path == "removals":
+                    return self.answer(200, json.dumps([{"id": k, **v} for k, v in online.removals.items()]).encode())
                 if ask == "GET" and path == "state":
                     return self.answer(200, online.state, ETag=online.tag) if online.state else self.answer(404)
                 if ask == "PUT" and path.startswith("state/"):
@@ -903,7 +908,11 @@ class Online:
                 elif path == "inbox":
                     return self.answer(200, json.dumps([{"id": k, **v} for k, v in online.inbox.items()]).encode())
                 elif path.startswith("inbox/"):
-                    del online.inbox[path[6:]]
+                    online.inbox.pop(path[6:], None)
+                elif path.startswith("removals/"):
+                    del online.removals[path[9:]]
+                elif path == "saved":
+                    online.summary = json.loads(body)
                 elif path == "editions":
                     return self.answer(200, json.dumps(sorted(online.books, reverse=True)).encode())
                 elif path == "feed.xml":
@@ -943,6 +952,9 @@ class Online:
     def saved(self, *urls, at="2026-12-25T18:00:00.000Z"):
         for url in urls:
             self.inbox[f"i{len(self.log)}{len(self.inbox)}"] = {"url": url, "at": at}
+
+    def unsaved(self, url, at):
+        self.removals[f"r{len(self.log)}{len(self.removals)}"] = {"url": url, "at": at}
 
 
 @pytest.fixture
@@ -1075,4 +1087,145 @@ def test_writing_can_be_tried_without_changing_the_queue(online):
     online.log.clear()
     online.run(DAY, {}, task="test-write")
     assert online.state == before and online.tag != tag
-    assert [line for line in online.log if not line.startswith("GET")] == ["PUT state/2026-12-25"]
+    assert [line for line in online.log if not line.startswith("GET")] == ["PUT state/2026-12-25", "PUT saved"]
+
+
+ONE, TWO, THREE = (f"https://b.test/blog/post-number-{n}" for n in (1, 2, 3))
+LATER = NEXT + dt.timedelta(days=1)
+
+
+def listed(online, part):
+    return [a["url"] for a in online.summary[part]]
+
+
+def test_the_page_is_told_what_waits_what_was_delivered_and_what_failed(online):
+    web = long_site("a", 5) | long_site("b", 3, 4)
+    online.saved(ONE, "https://gone.test/x")
+    online.saved(TWO, at="2026-12-28T18:00:00.000Z")
+    online.run(NEXT, web)
+    said = online.summary
+    assert said["day"] == "2026-12-26"
+    assert said["delivered"] == [{"url": ONE, "title": "b 1", "minutes": 3, "edition": "2026-12-26"}]
+    assert [(a["url"], a["due"], bool(a.get("trouble"))) for a in said["waiting"]] == [
+        ("https://gone.test/x", "2026-12-26", True), (TWO, "2026-12-29", False)]
+    assert len(said["done"]) == 3 and said["failed"] == []
+    for n in range(1, 3):
+        online.run(NEXT + dt.timedelta(days=n), web)
+    assert listed(online, "failed") == ["https://gone.test/x"] and listed(online, "waiting") == [TWO]
+    assert online.summary["failed"][0]["trouble"] == "the site couldn't be reached"
+    online.saved("https://gone.test/x", at="2026-12-28T18:00:00.000Z")       # asked for again
+    online.run(NEXT + dt.timedelta(days=3), web)
+    assert listed(online, "failed") == [] and "https://gone.test/x" in listed(online, "waiting")
+
+
+@pytest.mark.parametrize("error, said", [
+    (urllib.error.HTTPError("u", 403, "", None, None), "the site turned the edition away"),
+    (urllib.error.HTTPError("u", 404, "", None, None), "the page isn't there any more"),
+    (urllib.error.HTTPError("u", 502, "", None, None), "the site had a problem"),
+    (TimeoutError(), "the site couldn't be reached"), (ed.lxml.etree.ParserError("empty"), "the page couldn't be read"),
+    (ValueError("no readable article on the page"), "there's no readable article on the page")])
+def test_failures_are_said_plainly(error, said):
+    assert ed.in_plain_words(error) == said
+
+
+def test_a_title_sent_with_a_save_is_kept_until_the_page_has_been_read(online):
+    web = long_site("b", 3)
+    online.inbox["i1"] = {"url": ONE, "at": "2026-12-26T18:00:00Z", "title": "<b>Tab</b> \ud800 & title"}
+    online.run(NEXT, long_site("a", 5))
+    assert online.summary["waiting"][0]["title"] == "<b>Tab</b>  & title"
+    online.run(LATER, web)
+    assert online.summary["delivered"][0]["title"] == "b 1"
+
+
+def test_a_removed_article_is_not_delivered_and_can_be_saved_again(online):
+    web = long_site("a", 1, 1, 1, 1) | long_site("b", 3, 4)
+    online.saved(ONE, TWO, at="2026-12-26T18:00:00Z")
+    online.run(NEXT, web)
+    assert listed(online, "waiting") == [ONE, TWO]
+    online.unsaved(ONE + "?utm_source=x", "2026-12-26T19:00:00Z")
+    online.unsaved(TWO, "2026-12-26T19:00:00Z")
+    online.saved(TWO, at="2026-12-26T20:00:00Z")               # changed their mind
+    seen = online.run(LATER, web)
+    assert "b 2" in seen and "b 1" not in seen
+    assert online.removals == {} and listed(online, "waiting") == []
+
+
+def test_a_removal_in_the_middle_of_a_run_counts_from_the_next_one(online):
+    web = long_site("a", 10, 10, 10) | long_site("b", 3, 4)
+    online.saved(ONE)                                          # goes into this edition
+    online.saved(TWO, at="2026-12-26T09:00:00Z")               # only taken into the queue by this run
+    real = ed.upload
+    def upload():
+        for url in (ONE, TWO):
+            online.unsaved(url, "2026-12-26T09:20:00Z")
+        online.inbox.clear()                                   # as the page does
+        online.patch.setattr(ed, "upload", real)
+        return real()
+    online.patch.setattr(ed, "upload", upload)
+    assert "b 1" in online.run(NEXT, web)
+    assert len(online.removals) == 2 and listed(online, "waiting") == [TWO]
+    assert not {"b 1", "b 2"} & set(online.run(LATER, web))
+    assert listed(online, "delivered") == [ONE] and online.removals == {}
+
+
+def test_a_removal_left_behind_by_a_broken_run_is_not_applied_twice(online):
+    web = long_site("a", 1, 1, 1, 1) | long_site("b", 3)
+    online.saved(ONE, at="2026-12-26T18:00:00Z")
+    online.unsaved(ONE, "2026-12-26T18:30:00Z")
+    online.saved(ONE, at="2026-12-26T19:00:00Z")
+    online.broken = "DELETE removals"
+    with pytest.raises(OSError):
+        online.run(NEXT, web)
+    online.broken = None
+    assert "b 1" in online.run(LATER, web)
+
+
+def test_removing_a_post_saved_from_a_source_leaves_other_posts_alone(online):
+    web = long_site("a", 1, 1)
+    online.unsaved("https://a.test/blog/post-number-1", "2026-12-24T19:00:00Z")      # never saved, only a new post
+    assert "a 1" in online.run(DAY, web)
+
+
+def test_an_article_removed_after_it_was_delivered_by_a_broken_run_counts_as_delivered(online):
+    web = long_site("a", 1, 1) | long_site("b", 3)
+    online.saved(ONE)
+    online.broken = "PUT state"
+    with pytest.raises(OSError):
+        online.run(NEXT, web)
+    online.broken = None
+    online.unsaved(ONE, "2026-12-26T09:30:00Z")
+    online.run(NEXT, web)
+    assert listed(online, "delivered") == [ONE]
+
+
+def test_the_job_works_with_a_worker_that_has_no_saved_page_yet(online):
+    online.old = True
+    online.saved(ONE)
+    assert "b 1" in online.run(NEXT, long_site("a", 5) | long_site("b", 3))
+    assert online.inbox == {} and online.summary is None
+    assert online.run(NEXT, {}, task="test-write")
+
+
+def test_trying_the_write_also_gives_the_page_its_list(online):
+    online.saved(ONE, at="2026-12-26T18:00:00Z")
+    online.old = True
+    online.run(NEXT, long_site("a", 5))
+    online.old = False
+    online.run(NEXT, {}, task="test-write")
+    assert listed(online, "waiting") == [ONE] and online.summary["day"] == "2026-12-26"
+
+
+def test_a_removal_that_was_undone_keeps_its_day_even_if_the_job_had_already_applied_it(online):
+    web = long_site("a", 10, 10, 10, 10, 10) | long_site("b", 3)
+    online.saved(ONE, at="2026-12-27T18:00:00Z")
+    online.unsaved(ONE, "2026-12-25T18:00:00Z")
+    online.saved(ONE, at="2026-12-28T18:00:00Z")
+    online.run(DAY, web)
+    online.unsaved(ONE, "2026-12-26T18:00:00Z")
+    online.run(NEXT, web)
+    assert listed(online, "waiting") == []
+    online.inbox["back"] = {"url": ONE, "at": "2026-12-27T17:00:00Z", "asked": "2026-12-26T18:00:05Z"}
+    online.unsaved(ONE, "2026-12-26T18:00:00Z")               # still in a list that lags behind
+    assert "b 1" not in online.run(LATER, web)
+    assert [a["due"] for a in online.summary["waiting"]] == ["2026-12-28"]
+    assert "b 1" in online.run(LATER + dt.timedelta(days=1), web)

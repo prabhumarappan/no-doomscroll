@@ -90,8 +90,9 @@ A site may refuse GitHub's computers, or any program. It is then asked once a da
 ## Saving from the browser
 
 `extension/` is a small extension for Brave, Chrome or Edge. Its toolbar button (or Alt+Shift+S) opens a popup that saves
-the page you're on, with Undo. Right-click a link and choose "Save link for tomorrow" to save it straight away; the
-button shows a tick, or "!" if it didn't work (hover over it to see why).
+the page you're on, with Undo. On a page that is already on your list the button is green with a tick, and the popup
+offers "Remove article" instead, also with Undo. Right-click a link and choose "Save link for tomorrow" to save it
+straight away; the button shows a tick, or "!" if it didn't work (hover over it to see why).
 
 Set up its key once, signed in to wrangler as above, after deploying the Worker:
 
@@ -105,9 +106,23 @@ Then, in the browser:
 3. Pin "Save for tomorrow" from the puzzle-piece menu and click it. Follow its link to the connect page, copy the key, and
    paste it into the popup.
 
-The key can only save articles and undo a save that is still waiting. The browser keeps it on that computer. Running
+The key can save articles, take them off the list and put them back, and fetch a fingerprint (a hash) and the day of
+each waiting article. It can't show the list or open anything else. The browser keeps it on that computer. Running
 `edition.py save-key` again ends it and makes a new one. At most 200 saved articles can wait at once. For another Worker
 address, change it in `extension/edition.js` and `extension/manifest.json`.
+
+The browser says the extension can "read your browsing history". That is the `tabs` permission, which it needs to see
+the address of the page you're on and colour the button. It compares addresses with the fingerprints on your computer;
+an address is sent only when you save it. The fingerprints are fetched when the popup opens, and at most every 15
+minutes while you browse, so a change made elsewhere can take that long to show on the button.
+
+## The Saved page
+
+"Saved articles" on the Cloudflare page lists what is waiting and for which morning, what couldn't be delivered and why,
+and the last 30 delivered, each with its edition. Remove takes an article off the list. The page learns about the queue
+when the job runs. After installing an update that adds this page, fill it in without waiting for the morning:
+
+    gh workflow run edition.yml -f task=test-write
 
 ## Reading in an RSS app
 

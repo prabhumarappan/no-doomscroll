@@ -167,13 +167,14 @@ def db():
         tries int default 0, edition text)""")
     have = {row["name"] for row in con.execute("pragma table_info(items)")}
     # label and label_ok: the "only:" label the page was checked for, and the answer. minutes: how long it takes to read.
-    for column in ("label text", "label_ok int", "minutes int"):
+    # trouble: why a saved article couldn't be read, in plain words.
+    for column in ("label text", "label_ok int", "minutes int", "trouble text"):
         if column.split()[0] not in have:
             con.execute(f"alter table items add column {column}")
     return con
 
 
-def save(url, today=None):
+def save(url, today=None, title=""):
     """Queue one article for the next day's reading. False if it is already waiting."""
     url = canonical(url)
     if urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
@@ -181,12 +182,13 @@ def save(url, today=None):
     today = (today or dt.date.today()).isoformat()
     con = db()
     with con:
-        row = con.execute("select saved_on, edition from items where url=?", (url,)).fetchone()
-        if row and row["saved_on"] and not row["edition"]:
+        row = con.execute("select saved_on, edition, tries from items where url=?", (url,)).fetchone()
+        if row and row["saved_on"] and not row["edition"] and row["tries"] < MAX_TRIES:
             return False
         con.execute("""insert into items(url, source, title, first_seen, saved_on) values(?,?,?,?,?)
-            on conflict(url) do update set saved_on=excluded.saved_on, edition=null, tries=0, feed_only=0""",
-            (url, "Saved by you", "", time.time(), today))
+            on conflict(url) do update set saved_on=excluded.saved_on, edition=null, tries=0, feed_only=0,
+            trouble=null, title=coalesce(nullif(items.title, ''), excluded.title)""",
+            (url, "Saved by you", title, time.time(), today))
     return True
 
 
@@ -543,6 +545,16 @@ def write_epub(eid, articles, problems, path):
 BUILDING = threading.Lock()
 
 
+def in_plain_words(e):
+    """Why an article couldn't be read, for its reader."""
+    if isinstance(e, urllib.error.HTTPError):
+        return ("the site turned the edition away" if e.code in (401, 403, 429) else
+                "the page isn't there any more" if e.code in (404, 410) else "the site had a problem")
+    if isinstance(e, OSError):
+        return "the site couldn't be reached"
+    return "there's no readable article on the page" if "no readable article" in str(e) else "the page couldn't be read"
+
+
 def build(today=None, get=fetch, force=False, include_today=False, more=False):
     """Make the day's edition. Returns its path, or None when there is nothing to read."""
     today = today or dt.date.today()
@@ -568,7 +580,7 @@ def build(today=None, get=fetch, force=False, include_today=False, more=False):
 
         def failed(item, e):
             with con:
-                con.execute("update items set tries=tries+1 where url=?", (item["url"],))
+                con.execute("update items set tries=tries+1, trouble=? where url=?", (in_plain_words(e), item["url"]))
             problems.append(f"{item['title'] or item['url']}: {e}")
 
         def left():
@@ -648,6 +660,10 @@ def build(today=None, get=fetch, force=False, include_today=False, more=False):
                 used.append(item["url"])
             except Exception as e:
                 failed(item, e)
+            else:
+                with con:
+                    con.execute("update items set title=?, minutes=? where url=?",
+                                (articles[-1]["title"], articles[-1]["minutes"], item["url"]))
         kept = articles[there:]
         room = there < limits["articles"] and left() > 0
         for n, _ in enumerate(candidates(con, sources, allowed, limits["max article minutes"]) if room else (), 1):
@@ -1000,6 +1016,7 @@ def morning(task="make", url=None, day=None, get=fetch, example=None):
         send(f"{base}/upload/state/{day}", state, If_Match=tag)
         if ask("state")[1] != state:
             raise OSError("the queue read back is not the one written")
+        tell_page(base, db())
         print("Written and read back unchanged.")
         return True
     con = db()
@@ -1010,10 +1027,11 @@ def morning(task="make", url=None, day=None, get=fetch, example=None):
     while rehearsal and made():
         day += dt.timedelta(days=1)
     SOURCES.write_bytes(ask("sources")[1] if tag else example.encode())
-    waiting = []
+    waiting = removals = []
     if tag:
+        removals = json.loads(if_known(lambda: ask("removals")[1]) or "[]")      # before the inbox: see take_saved
         waiting = json.loads(ask("inbox")[1])
-        take_saved(con, waiting)
+        take_saved(con, waiting, removals)
         fetch_editions(con, base, json.loads(ask("editions")[1])[:7], ask)
     if rehearsal:
         get = remembering(get)
@@ -1044,25 +1062,74 @@ def morning(task="make", url=None, day=None, get=fetch, example=None):
                 raise
             time.sleep(wait)
     con.close()
-    send(f"{base}/upload/state/{day}", gzip.compress(db().serialize()), If_Match=tag)
+    con = db()
+    send(f"{base}/upload/state/{day}", gzip.compress(con.serialize()), If_Match=tag)
+    tell_page(base, con)
     for item in waiting:
         send(f"{base}/upload/inbox/{item['id']}", method="DELETE")
+    for item in removals:
+        send(f"{base}/upload/removals/{item['id']}", method="DELETE")
     return path
 
 
-def take_saved(con, waiting):
-    """Put articles saved on the Cloudflare page into the queue, each only once even if a run breaks off."""
+def take_saved(con, waiting, removals=()):
+    """Do what was asked on the Cloudflare page since the last run, in the order it was asked: put saved articles into
+    the queue, and take removed ones out. Each counts only once, even if a run breaks off. The removals are fetched
+    first, so one that arrives in between is left for the next run, never seen without the save it belongs to."""
     with con:
         con.execute("create table if not exists taken(id text primary key)")
-    for item in waiting:
+    when = dt.datetime.fromisoformat          # a save that was put back has its first date in "at", and "asked" is newer
+    asked = [(when(i.get("asked") or i["at"]), n, i) for n, group in enumerate((waiting, removals)) for i in group]
+    for _, removing, item in sorted(asked, key=lambda a: a[:2]):
         if con.execute("select 1 from taken where id=?", (item["id"],)).fetchone():
             continue
         try:
-            save(item["url"], dt.datetime.fromisoformat(item["at"]).astimezone(ZONE).date())
+            if removing:
+                with con:
+                    con.execute("update items set edition='removed' where url=? and saved_on is not null and edition is null",
+                                (canonical(item["url"]),))
+            else:
+                title = item.get("title", "").encode(errors="ignore").decode()
+                save(item["url"], when(item["at"]).astimezone(ZONE).date(), title)
         except ValueError as e:
-            print(f"  could not save an article: {e}", file=sys.stderr)
+            print(f"  could not {'remove' if removing else 'save'} an article: {e}", file=sys.stderr)
         with con:
             con.execute("insert into taken values(?)", (item["id"],))
+
+
+def if_known(do):
+    """None when the Worker is from before the saved page and doesn't know the address."""
+    try:
+        return do()
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+
+
+def saved_summary(con):
+    """What the Saved page shows, which can't read the queue itself. "done" is what it should no longer count."""
+    con.execute("create table if not exists taken(id text primary key)")
+    def rows(where, *values, order, most):
+        return [{k: v for k, v in dict(r).items() if v not in (None, "")} for r in con.execute(
+            f"""select url, substr(title, 1, 200) title, minutes, edition, date(saved_on, '+1 day') due, trouble
+                from items where saved_on is not null and {where} order by {order} limit {most}""", values)]
+    def only(found, *names):
+        return [{k: r[k] for k in names if k in r} for r in found]
+    day = con.execute("select max(edition) from items where edition like '____-__-__'").fetchone()[0]
+    return {
+        "day": day,
+        "waiting": only(rows("edition is null and tries<?", MAX_TRIES, order="saved_on, first_seen", most=300),
+                        "url", "title", "minutes", "due", "trouble"),
+        "failed": only(rows("edition is null and tries>=?", MAX_TRIES, order="saved_on desc, first_seen desc", most=10),
+                       "url", "title", "trouble"),
+        "delivered": only(rows("edition like '____-__-__'", order="edition desc, first_seen desc", most=30),
+                          "url", "title", "minutes", "edition"),
+        "done": [r[0] for r in con.execute("select id from taken order by rowid desc limit 300")],
+    }
+
+
+def tell_page(base, con):
+    if_known(lambda: send(f"{base}/upload/saved", json.dumps(saved_summary(con)).encode()))
 
 
 def fetch_editions(con, base, days, ask):
@@ -1077,8 +1144,10 @@ def fetch_editions(con, base, days, ask):
             for a in read_epub(path)[0]:
                 con.execute("insert or ignore into items(url, source, title, first_seen) values(?,?,?,?)",
                             (a["url"], a["source"], a["title"], time.time()))
-                con.execute("""update items set edition=? where url=? and edition is null
+                con.execute("""update items set edition=? where url=? and (edition is null or edition='removed')
                     and (saved_on is null or saved_on<?)""", (eid, a["url"], eid))
+                con.execute("""update items set minutes=coalesce(minutes, ?), title=coalesce(nullif(title, ''), ?)
+                    where url=? and edition=?""", (a["minutes"], a["title"], a["url"], eid))
 
 
 def remembering(get):
