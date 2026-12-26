@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Save for tomorrow</title>
+<link rel="stylesheet" href="popup.css">
+<main id="article" hidden>
+  <h1 id="title"></h1>
+  <p id="site"></p>
+  <button id="save">Save for tomorrow</button>
+</main>
+<form id="setup" hidden>
+  <h1>Connect to your edition</h1>
+  <p>Open <a id="connect" target="_blank">the connect page</a>, copy the key, and paste it here. You only do this once.</p>
+  <input id="key" type="password" aria-label="Save key" placeholder="Paste the key" autocomplete="off" required>
+  <button>Connect</button>
+</form>
+<p id="note" role="status"></p>
+<p id="after"><button id="undo" class="link" hidden>Undo</button> <a id="read" target="_blank">Open my edition</a></p>
+<script type="module" src="popup.js"></script>
+</html>

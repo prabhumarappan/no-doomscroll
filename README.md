@@ -89,15 +89,25 @@ A site may refuse GitHub's computers, or any program. It is then asked once a da
 
 ## Saving from the browser
 
-`extension/` is a small extension for Brave, Chrome or Edge. Its toolbar button (or Alt+Shift+S), and "Save link for
-tomorrow" when you right-click a link, open the save page with the address filled in; you still press Save there. It
-sees a page's address only when you use it, and stores nothing.
+`extension/` is a small extension for Brave, Chrome or Edge. Its toolbar button (or Alt+Shift+S) opens a popup that saves
+the page you're on, with Undo. Right-click a link and choose "Save link for tomorrow" to save it straight away; the
+button shows a tick, or "!" if it didn't work (hover over it to see why).
+
+Set up its key once, signed in to wrangler as above, after deploying the Worker:
+
+    .venv/bin/python edition.py save-key
+
+Then, in the browser:
 
 1. Open `brave://extensions` (`chrome://extensions` in Chrome) and turn on Developer mode.
 2. Choose "Load unpacked" and pick the `extension` folder. Leave the folder where it is; the browser reads it from there.
-3. Pin "Save for tomorrow" from the puzzle-piece menu.
+   After an update, press the reload arrow on the extension's card.
+3. Pin "Save for tomorrow" from the puzzle-piece menu and click it. Follow its link to the connect page, copy the key, and
+   paste it into the popup.
 
-For another Worker address, change the first line of `extension/background.js`.
+The key can only save articles and undo a save that is still waiting. The browser keeps it on that computer. Running
+`edition.py save-key` again ends it and makes a new one. At most 200 saved articles can wait at once. For another Worker
+address, change it in `extension/edition.js` and `extension/manifest.json`.
 
 ## Reading in an RSS app
 

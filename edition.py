@@ -921,13 +921,23 @@ def article_feed(base, token):
             f'<title>Daily Edition</title><updated>{latest}</updated>{"".join(entries)}</feed>')
 
 
+def give_worker(name, secret):
+    """Hand the Worker a secret, through stdin so it shows in no command. Needs wrangler to be signed in."""
+    done = subprocess.run(["npx", "wrangler", "secret", "put", name], cwd=ROOT / "cloudflare",
+                          input=secret, capture_output=True, text=True)
+    if done.returncode:
+        raise OSError("Cloudflare did not take the new secret. Sign in first, as README.md describes.")
+
+
+def new_save_key():
+    """Make the browser extension's key, ending any earlier one. Only the Worker keeps it, and shows it at /connect."""
+    give_worker("SAVE_KEY", secrets.token_urlsafe(32))
+
+
 def set_up_feed(new=False):
     """Give the feed its private address, or a new one that ends the old. Needs wrangler to be signed in."""
     token = feed_token().read_text().strip() if feed_token().exists() and not new else secrets.token_urlsafe(32)
-    done = subprocess.run(["npx", "wrangler", "secret", "put", "FEED_TOKEN"], cwd=ROOT / "cloudflare",
-                          input=token, capture_output=True, text=True)
-    if done.returncode:
-        raise OSError("Cloudflare did not take the new address. Sign in first, as README.md describes.")
+    give_worker("FEED_TOKEN", token)
     fresh = feed_token().with_suffix(".new")
     fresh.unlink(missing_ok=True)
     with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
@@ -1271,6 +1281,7 @@ def main():
     j.add_argument("task", nargs="?", default="make", choices=["make", "rehearse", "topup", "remove", "test-write"])
     j.add_argument("url", nargs="?", help="the article to remove")
     sub.add_parser("move-online", help="hand the queue and sources to the job on GitHub")
+    sub.add_parser("save-key", help="make a new key for the browser extension, ending the old one")
     f = sub.add_parser("feed", help="set up the feed for RSS apps on Cloudflare")
     f.add_argument("--new", action="store_true", help="give it a new private address and end the old one")
     sub.add_parser("uninstall", help="stop, and don't start at login any more")
@@ -1314,10 +1325,14 @@ def main():
     elif a.cmd == "move-online":
         move_online()
         print("Done. The job on GitHub makes the editions from now on.")
-    elif a.cmd == "feed":
+    elif a.cmd in ("feed", "save-key"):
         try:
-            set_up_feed(a.new)
-            print("Ready. The address is behind \"Read in an RSS app\" on the Cloudflare page.")
+            if a.cmd == "feed":
+                set_up_feed(a.new)
+                print("Ready. The address is behind \"Read in an RSS app\" on the Cloudflare page.")
+            else:
+                new_save_key()
+                print("Ready. The key is behind \"Connect the browser extension\" on the Cloudflare page.")
         except (OSError, ValueError) as e:
             print(e, file=sys.stderr)
             return 1

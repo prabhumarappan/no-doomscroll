@@ -310,3 +310,69 @@ test("the feed's stand-in for the key is filled in when it is read", async () =>
   await putFeed('<img src="https://x/feed/FEED-KEY-GOES-HERE/2026-12-25/images/a.png"/>');
   assert.equal(await (await ask(FEED)).text(), `<img src="https://x/feed/${KEY}/2026-12-25/images/a.png"/>`);
 });
+
+const SAVER = { Authorization: "Bearer save-key" }, ARTICLE = "https://a.test/post,1?x=1&y=two";
+const api = (body, headers = SAVER) => ask("/api/save", headers, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
+const undo = (id, headers = SAVER) => ask(`/api/save/${id}`, headers, { method: "DELETE" });
+
+test("the extension saves an article once, and can take it back until the job has it", async () => {
+  env.SAVE_KEY = "save-key";
+  const saved = await (await api({ url: ARTICLE })).json();
+  assert.equal(saved.state, "saved");
+  assert.deepEqual((await inbox()).map((i) => [i.id, i.url]), [[saved.id, ARTICLE]]);
+  assert.equal((await (await api({ url: ARTICLE })).json()).state, "waiting");
+  assert.equal((await inbox()).length, 1);
+  assert.equal((await (await undo(saved.id)).json()).state, "undone");
+  assert.deepEqual(await inbox(), []);
+  const late = await undo(saved.id);
+  assert.deepEqual([late.status, (await late.json()).state], [404, "taken"]);
+});
+
+test("the save key opens nothing but saving, and nothing else opens saving", async () => {
+  await publish();
+  for (const headers of [SAVER, {}, READER, MAC, { Authorization: "Bearer wrong" }, { Authorization: "Bearer undefined" }]) {
+    if (headers !== SAVER) env.SAVE_KEY = "save-key"; else delete env.SAVE_KEY;
+    for (const answer of [await api({ url: ARTICLE }, headers), await undo("x", headers), await ask("/api/save", headers)]) {
+      assert.equal(answer.status, 401);
+      assert.equal(answer.headers.get("WWW-Authenticate"), null);     // or browsers would ask for a password
+    }
+  }
+  for (const path of ["/", "/opds", "/save", "/sources", "/connect", `/download/${DAY}.epub`, "/upload/inbox", "/upload/state", "/feed/save-key/feed.xml"])
+    assert.ok([401, 404].includes((await ask(path, SAVER)).status), path);
+  assert.deepEqual(await inbox(), []);
+  assert.equal((await (await ask("/api/save", SAVER)).json()).state, "connected");
+});
+
+test("the extension's route refuses what isn't one public address, and other websites", async () => {
+  env.SAVE_KEY = "save-key";
+  for (const body of ["", "null", "[]", "{", { url: 5 }, {}, { url: "http://localhost/x" }, { url: "javascript:alert(1)" }]) {
+    const answer = await api(body);
+    assert.deepEqual([answer.status, (await answer.json()).state], [400, "invalid"], JSON.stringify(body));
+  }
+  assert.equal((await api({ url: ARTICLE, more: "x".repeat(9000) })).status, 413);
+  const foreign = await ask("/api/save", { Origin: "https://evil.test", "Access-Control-Request-Method": "POST" }, { method: "OPTIONS" });
+  assert.ok(!foreign.ok);
+  for (const answer of [foreign, await api({ url: ARTICLE }, { ...SAVER, Origin: "https://evil.test" })])
+    assert.equal(answer.headers.get("Access-Control-Allow-Origin"), null);
+});
+
+test("only so many saves can wait", async () => {
+  env.SAVE_KEY = "save-key";
+  for (let i = 0; i < 200; i++) await env.EDITIONS.put(`inbox:20261226T000000000Z-${i}`, "", { metadata: { url: `https://a.test/${i}`, at: "2026-12-26T00:00:00Z" } });
+  const answer = await api({ url: ARTICLE });
+  assert.deepEqual([answer.status, (await answer.json()).state], [429, "full"]);
+  assert.equal((await post("/save", { url: ARTICLE })).status, 429);
+  assert.equal((await inbox()).length, 200);
+});
+
+test("the signed-in page shows the save key once there is one", async () => {
+  assert.equal((await ask("/connect", READER)).status, 404);
+  assert.ok(!(await (await ask("/", READER)).text()).includes("/connect"));
+  env.SAVE_KEY = "save-key";
+  const page = await ask("/connect", READER);
+  assert.match(await page.text(), /value="save-key"/);
+  assert.equal(page.headers.get("Cache-Control"), "no-store");
+  assert.ok((await (await ask("/", READER)).text()).includes('href="/connect"'));
+  assert.equal((await ask("/connect")).status, 401);
+  assert.match((await ask("/copy.js", READER)).headers.get("Content-Type"), /javascript/);
+});

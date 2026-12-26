@@ -30,10 +30,11 @@
 - Switched over on 2026-12-26: GitHub makes the editions and the login item is gone. The queue as it was before is in `data/before-github-2026-12-26/`. To go back: `gh variable set EDITION_ON --body no`, then `edition.py install`; anything GitHub has used or saved since is only in the Cloudflare queue.
 - Snowflake is paused in the sources list. Its official feed (snowflake.com/feed/) has whole posts but is mostly marketing.
 
-- The browser extension only opens the filled-in save page. Saving in one click would mean keeping the password in the browser and loosening the origin check.
+- The browser extension has its own key, which only saves and undoes. The reading password would open everything, and a copy in the browser is easier to lose.
+- `/api/save` sends no CORS headers. The extension doesn't need them (it has permission for the address), and without them other websites can't use it.
+- The 200 limit stops a leaked key from filling the storage, but saving and undoing over and over could still use up the day's free writes. `edition.py save-key` ends a leaked key.
 
 ## Surprises / gotchas
-- The live sources page has a narrow text box; the fix is only styling but needs a deployment, so a Cloudflare sign-in.
 - Snowflake answers 403 to the program since 2026-12-25, for its list and its posts. A site that refuses is now asked once a day and its posts keep their tries.
 - PlanetScale's category link sits above the article, outside the title's block, so `has_label` also accepts a `/category/` link in a short line just before it.
 - Readability dropped headings whose id held words like "tool" or "comment", headings that link to themselves (all of PlanetScale's), and short bulleted lists with links. `prepare` now guards all three.

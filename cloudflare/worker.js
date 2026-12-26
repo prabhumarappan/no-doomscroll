@@ -17,6 +17,9 @@ const DATE = String.raw`(\d{4}-\d\d-\d\d)`;
 
 const CSS = `body{font-family:Georgia,serif;line-height:1.55;max-width:42em;margin:0 auto;padding:1em}
 @media (prefers-color-scheme:dark){body{background:#161616;color:#ddd}a{color:#9bf}}`;   // as in edition.py
+const FORM_CSS = `:root{color-scheme:light dark}input,textarea{width:100%;box-sizing:border-box;font-size:1em;padding:.5em}input[type=number]{width:6em;display:block}
+textarea{min-height:60vh;font-family:ui-monospace,monospace;line-height:1.5}button{font-size:1em;padding:.5em 1em;margin:.5em 0}`;
+const WAITING = 200;                          // most saved articles waiting at once, so a leaked key can't fill the storage
 
 const reply = (body, type = "text/html; charset=utf-8", status = 200, extra = {}) =>
   new Response(body, { status, headers: { ...SAFE, "Content-Type": type, ...extra } });
@@ -112,7 +115,8 @@ function checkAddress(text) {
 }
 
 // Form pages may tell this site itself where a form was sent from, so posts from other sites can be refused.
-const formPage = (name, inner, status = 200) => page(name, inner, status, { "Referrer-Policy": "same-origin" });
+const formPage = (name, inner, status = 200, extra = {}) =>
+  page(name, `<style>${FORM_CSS}</style>${inner}`, status, { "Referrer-Policy": "same-origin", ...extra });
 const back = '<p><a href="/">Back</a></p>';
 
 const saveForm = (url = "", note = "", status = 200) => formPage("Save for tomorrow",
@@ -134,7 +138,63 @@ function sourcesForm(text, note = "", status = 200) {
     `${escaped(text)}</textarea><button>Save sources</button></form>${back}`, status);
 }
 
+const connectPage = (key) => formPage("Connect the browser extension",
+  `<h1>Connect the browser extension</h1><p>Copy this key and paste it into the extension. It can only save articles; ` +
+  `it can't open anything here.</p><p><input id="key" readonly aria-label="Save key" value="${escaped(key)}">` +
+  `<button id="copy">Copy</button> <span id="note" role="status"></span></p>${back}<script src="/copy.js"></script>`,
+  200, { "Cache-Control": "no-store" });
+const COPY = `const key = document.getElementById("key"), note = document.getElementById("note");
+document.getElementById("copy").onclick = async () => {
+  key.select();
+  try {
+    await navigator.clipboard.writeText(key.value);
+    note.textContent = "Copied. Now open the extension and paste it.";
+  } catch {
+    note.textContent = "Copy the selected text yourself.";
+  }
+};`;
+
 const notMoved = () => page("Not ready", "<h1>Not ready</h1><p>The sources are still kept on the computer.</p>", 404);
+
+/** Put one article in the inbox. Listings can lag by a minute, but the job drops repeats too. */
+async function saveArticle(env, address) {
+  const url = checkAddress(address);
+  const { keys } = await env.EDITIONS.list({ prefix: "inbox:" });
+  if (keys.some((k) => k.metadata?.url === url)) return { state: "waiting" };
+  if (keys.length >= WAITING) return { state: "full" };
+  const at = new Date().toISOString(), id = `${at.replace(/\W/g, "")}-${crypto.randomUUID().slice(0, 8)}`;
+  await env.EDITIONS.put(`inbox:${id}`, "", { metadata: { url, at } });
+  return { state: "saved", id };
+}
+
+/**
+ * Saving from the browser extension. Its key opens only this. There are no CORS headers on purpose: the extension
+ * has the browser's permission for this address, and other websites must not get in.
+ */
+async function api(request, env, path) {
+  const say = (status, answer) => reply(JSON.stringify(answer), "application/json", status, { "Cache-Control": "no-store" });
+  if (!await same(request.headers.get("Authorization") || "", env.SAVE_KEY && `Bearer ${env.SAVE_KEY}`))
+    return say(401, { state: "refused" });
+  if (path === "/api/save" && request.method === "GET") return say(200, { state: "connected" });
+  if (path === "/api/save" && request.method === "POST") {
+    if (Number(request.headers.get("Content-Length")) > 4000) return say(413, { state: "invalid" });
+    const text = await request.text();
+    if (text.length > 4000) return say(413, { state: "invalid" });
+    try {
+      const answer = await saveArticle(env, String(JSON.parse(text)?.url ?? ""));
+      return say(answer.state === "full" ? 429 : 200, answer);
+    } catch (e) {
+      if (!(e instanceof RangeError || e instanceof SyntaxError)) throw e;
+      return say(400, { state: "invalid" });
+    }
+  }
+  const id = path.match(/^\/api\/save\/([\w-]{1,60})$/)?.[1];
+  if (!id || request.method !== "DELETE") return say(404, { state: "unknown" });
+  const { metadata } = await env.EDITIONS.getWithMetadata(`inbox:${id}`);
+  if (!metadata) return say(404, { state: "taken" });
+  await env.EDITIONS.delete(`inbox:${id}`);
+  return say(200, { state: "undone" });
+}
 
 /** Saving articles and changing sources. A link can only fill in a form; the button does the rest. */
 async function forms(request, env, url) {
@@ -151,9 +211,9 @@ async function forms(request, env, url) {
   const form = new URLSearchParams(await request.text());
   if (path === "/save") {
     try {
-      const metadata = { url: checkAddress(form.get("url") ?? ""), at: new Date().toISOString() };
-      await env.EDITIONS.put(`inbox:${metadata.at.replace(/\W/g, "")}-${crypto.randomUUID().slice(0, 8)}`, "", { metadata });
-      return saveForm("", "Saved for tomorrow.");
+      const { state } = await saveArticle(env, form.get("url") ?? "");
+      if (state === "full") return saveForm(form.get("url"), "Too many saved articles are waiting already.", 429);
+      return saveForm("", state === "saved" ? "Saved for tomorrow." : "Already waiting for tomorrow.");
     } catch (e) {
       if (!(e instanceof RangeError)) throw e;
       return saveForm(form.get("url") ?? "", e.message, 400);
@@ -179,7 +239,8 @@ async function home(env) {
   return page("Daily Edition", "<h1>Daily Edition</h1>" + (list.length
     ? `<h2>${list[0]}</h2><h3>Earlier</h3>` + list.slice(1).map((a) => `<p>${a}</p>`).join("")
     : "<p>The first edition hasn't arrived yet.</p>") +
-    '<hr><p><a href="/save">Save an article for tomorrow</a> · <a href="/sources">Sources</a></p>' + (env.FEED_TOKEN
+    '<hr><p><a href="/save">Save an article for tomorrow</a> · <a href="/sources">Sources</a></p>' +
+    (env.SAVE_KEY ? '<p><a href="/connect">Connect the browser extension</a></p>' : "") + (env.FEED_TOKEN
     ? `<p><a href="/feed/${env.FEED_TOKEN}/feed.xml">Read in an RSS app</a> (copy this link into the app, and keep it private)</p>`
     : ""));
 }
@@ -297,6 +358,7 @@ export default {
       return await same(sent, env.UPLOAD_TOKEN && `Bearer ${env.UPLOAD_TOKEN}`)
         ? await kept(request, env, path) ?? upload(request, env, path) : reply("Refused", "text/plain", 401);
     }
+    if (path.startsWith("/api/")) return api(request, env, path);
     if (path.startsWith("/feed/")) return feed(request, env, path);
     if (!await mayRead(request, env))
       return page("Password needed", "<h1>Password needed</h1>", 401,
@@ -304,6 +366,8 @@ export default {
     if (path === "/save" || path === "/sources") return forms(request, env, url);
     if (!["GET", "HEAD"].includes(request.method)) return reply("Read only", "text/plain", 405);
     if (path === "/") return home(env);
+    if (path === "/connect") return env.SAVE_KEY ? connectPage(env.SAVE_KEY) : missing();
+    if (path === "/copy.js") return reply(COPY, "text/javascript; charset=utf-8");
     if (path.replace(/\/$/, "") === "/opds") return catalog(env);
     let m = path.match(new RegExp(`^/download/${DATE}\\.epub$`));
     if (m) {
