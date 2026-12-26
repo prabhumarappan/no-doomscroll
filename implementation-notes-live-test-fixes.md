@@ -30,6 +30,8 @@
 - Switched over on 2026-12-26: GitHub makes the editions and the login item is gone. The queue as it was before is in `data/before-github-2026-12-26/`. To go back: `gh variable set EDITION_ON --body no`, then `edition.py install`; anything GitHub has used or saved since is only in the Cloudflare queue.
 - Snowflake is paused in the sources list. Its official feed (snowflake.com/feed/) has whole posts but is mostly marketing.
 
+- The browser extension only opens the filled-in save page. Saving in one click would mean keeping the password in the browser and loosening the origin check.
+
 ## Surprises / gotchas
 - The live sources page has a narrow text box; the fix is only styling but needs a deployment, so a Cloudflare sign-in.
 - Snowflake answers 403 to the program since 2026-12-25, for its list and its posts. A site that refuses is now asked once a day and its posts keep their tries.

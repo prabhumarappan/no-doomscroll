@@ -87,6 +87,18 @@ of each of the last 10 days, at `/upload/state/<date>` for whoever has the uploa
 
 A site may refuse GitHub's computers, or any program. It is then asked once a day, and the front page says so.
 
+## Saving from the browser
+
+`extension/` is a small extension for Brave, Chrome or Edge. Its toolbar button (or Alt+Shift+S), and "Save link for
+tomorrow" when you right-click a link, open the save page with the address filled in; you still press Save there. It
+sees a page's address only when you use it, and stores nothing.
+
+1. Open `brave://extensions` (`chrome://extensions` in Chrome) and turn on Developer mode.
+2. Choose "Load unpacked" and pick the `extension` folder. Leave the folder where it is; the browser reads it from there.
+3. Pin "Save for tomorrow" from the puzzle-piece menu.
+
+For another Worker address, change the first line of `extension/background.js`.
+
 ## Reading in an RSS app
 
 The Cloudflare copy can also offer the last 7 editions as a feed, one entry per article, with text and pictures. After
