@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: "rehearse changes nothing; topup and remove change today's edition"
+        description: "rehearse changes nothing; topup and remove change today's edition; test-write puts the queue back as it was"
         type: choice
-        options: [rehearse, make, topup, remove]
+        options: [rehearse, make, topup, remove, test-write]
         default: rehearse
       url:
         description: "For remove: the article's own address"

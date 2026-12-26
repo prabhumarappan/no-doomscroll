@@ -971,6 +971,7 @@ def move_online():
 
 def morning(task="make", url=None, day=None, get=fetch, example=None):
     """One run of the job: "make" the day's edition, "topup" or "remove" from it, or "rehearse" and change nothing.
+    "test-write" puts the queue back as it was.
     Returns None when there was nothing to read, so the run can be reported as failed."""
     if (DATA / "edition.db").exists():
         raise ValueError("this folder already has a queue; set EDITION_DATA to an empty one")
@@ -985,6 +986,12 @@ def morning(task="make", url=None, day=None, get=fetch, example=None):
         if not rehearsal or not (e.code == 404 or example):
             raise
         tag = None
+    if task == "test-write":
+        send(f"{base}/upload/state/{day}", state, If_Match=tag)
+        if ask("state")[1] != state:
+            raise OSError("the queue read back is not the one written")
+        print("Written and read back unchanged.")
+        return True
     con = db()
     made = lambda: con.execute("select 1 from items where edition=?", (day.isoformat(),)).fetchone()
     if task == "make" and made():
@@ -1261,7 +1268,7 @@ def main():
     sub.add_parser("upload", help="copy new editions to Cloudflare now")
     sub.add_parser("topup", help="add more to today's edition, up to the current limits")
     j = sub.add_parser("morning", help="one run of the job on GitHub, which keeps its queue on Cloudflare")
-    j.add_argument("task", nargs="?", default="make", choices=["make", "rehearse", "topup", "remove"])
+    j.add_argument("task", nargs="?", default="make", choices=["make", "rehearse", "topup", "remove", "test-write"])
     j.add_argument("url", nargs="?", help="the article to remove")
     sub.add_parser("move-online", help="hand the queue and sources to the job on GitHub")
     f = sub.add_parser("feed", help="set up the feed for RSS apps on Cloudflare")

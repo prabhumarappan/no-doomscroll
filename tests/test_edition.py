@@ -1067,3 +1067,12 @@ def test_a_site_that_refuses_is_asked_once_a_day_and_its_posts_keep_their_tries(
     assert front(ed.DATA / "editions/2026-12-26.epub").count("403") == 1
     refusing[0] = False
     assert titles(ed.build(DAY + dt.timedelta(days=6), grab)) == ["a 2", "a 3"]
+
+
+def test_writing_can_be_tried_without_changing_the_queue(online):
+    online.run(DAY, long_site("a", 10))
+    before, tag = online.state, online.tag
+    online.log.clear()
+    online.run(DAY, {}, task="test-write")
+    assert online.state == before and online.tag != tag
+    assert [line for line in online.log if not line.startswith("GET")] == ["PUT state/2026-12-25"]
