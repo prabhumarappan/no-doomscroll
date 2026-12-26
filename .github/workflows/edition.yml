@@ -26,6 +26,8 @@ concurrency:
 
 jobs:
   edition:
+    # The schedule counts only once the queue has been moved: gh variable set EDITION_ON --body yes
+    if: github.event_name != 'schedule' || vars.EDITION_ON == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:

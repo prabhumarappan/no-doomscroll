@@ -69,6 +69,7 @@ the editions so far:
     tr -d '\n' < data/cloudflare-upload-token.txt | gh secret set EDITION_UPLOAD_TOKEN
     .venv/bin/python edition.py uninstall
     .venv/bin/python edition.py move-online
+    gh variable set EDITION_ON --body yes
 
 From then on the commands `save`, `remove`, `topup` and `build` on that computer no longer reach the real edition. Use:
 
