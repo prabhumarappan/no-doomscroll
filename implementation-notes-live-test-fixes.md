@@ -1,0 +1,49 @@
+# Live-test fixes
+
+**Context** — first run of the daily edition against the real sites; fixing what the sample pages hid.
+
+## Decisions
+- Chose to tidy the page before readability runs (`prepare`) over replacing or subclassing readability, because the losses all came from its rules about wrappers and class names.
+
+- `only:` reads labels from the block around the post's `<h1>` (its `<header>` if it has one), not from the whole page, because related-post cards in the same `<article>` carry labels too.
+- When no post passes in a build, the newest post that once passed is fetched again. That tells a quiet week from a redesign; after a redesign that build's rejections are forgotten so no post is lost.
+
+- The scheduler waits until a source's address can be looked up before building. A Mac that woke before its Wi-Fi would otherwise use up the saved articles' three tries and drop them.
+- This computer needs no password, but only when the request's Host is localhost, so a website that points its own name at 127.0.0.1 gets nothing.
+
+- Cloudflare: each edition's listing is its own KV entry, written last and naming the version of the files to serve. A half-finished or repeated upload never shows, and no shared list has to be read and rewritten.
+- The Mac notes each file that arrived, so retries don't use up the free plan's 1,000 writes a day.
+- wrangler is pinned to 4.86.0, the last version line that runs on this Mac's Node 20. `npm audit` lists problems in it; it runs only here, for deploying, and none of it goes into the Worker. Don't run `npm audit fix`: it installs a version that won't start.
+
+- Ten articles came to 81 minutes, about 150 Kindle pages. Reading time now sets an edition's length (30 minutes, 15 for one article), and `articles` is only an upper bound. Prabhu raised the total to 45 on 2026-12-26: 30 was too little.
+- When a source's next post doesn't fit the time left, that source is done for the day. Hunting further down its list would fetch a lot and favour old short posts.
+
+- New posts under 200 words get `edition='short'` in the database, like `'removed'`, so they are never fetched again. Saving one clears it.
+
+- RSS feed: a secret link instead of the password, because RSS apps often fetch pictures without one. The Mac writes the whole feed; the Worker only sends it. Nothing is uploaded until `edition.py feed` has made the key.
+
+- GitHub makes the edition; Cloudflare keeps the state. The queue is one compressed SQLite file, replaced only by the run that read it (tag check; KV itself has no locking, so the workflow also allows one run at a time).
+- Order in a run: edition, feed, queue, then the inbox is cleared. A run that breaks off anywhere is finished by the next one without repeating articles.
+- An edition's version is a hash of the book, not its file time, so a fresh computer doesn't send old editions again.
+- Form pages send `Referrer-Policy: same-origin`. With `no-referrer`, browsers report a form's origin as "null" and the origin check would refuse it.
+
+## Surprises / gotchas
+- Snowflake answers 403 to the program since 2026-12-25, for its list and its posts. A site that refuses is now asked once a day and its posts keep their tries.
+- PlanetScale's category link sits above the article, outside the title's block, so `has_label` also accepts a `/category/` link in a short line just before it.
+- Readability dropped headings whose id held words like "tool" or "comment", headings that link to themselves (all of PlanetScale's), and short bulleted lists with links. `prepare` now guards all three.
+- PlanetScale's figures are iframes; their `title` descriptions are kept as text. claude.dev's SVG diagrams are still lost.
+- Shepherd's post header contains a breadcrumb `<nav>`, so "contains a nav" can't be used to spot the site's own header.
+- readability drops a `div` that holds only a `<pre>` or only an image ("too short" / "no content"), and any element whose class contains "header", chapter headings included.
+- Posts found on a front page have no date. Each row used to get its own `first_seen`, so the *last* link on the page looked newest.
+- Snowflake splits one article into many sibling text blocks. readability joined only some, losing up to half the paragraphs with no error. `whole_text` compares its result with the page and falls back to the smallest element holding 90% of the text.
+
+## Changes from spec/plan
+- One dated edition each morning replaced morning/night; the number of new articles moved to an `articles:` line in sources.txt (default 10).
+
+## Tradeoffs
+- `whole_text` treats blocks whose class or id mentions cookies, comments, related posts, newsletters or footers as not part of the article. An odd site could use such a name on real text.
+- The number field and the sources box are separate forms, so saving one can't overwrite an unsaved change in the other.
+
+## Open questions
+- Shepherd left some posts unlabelled, three of which look like engineering (Designing Nova, Efficiency Is a Dead End, Design Engineering at Shepherd), so `only:` leaves them out.
+- Notion-style side notes (`aside`) are partly dropped by readability.

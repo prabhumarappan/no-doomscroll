@@ -1,0 +1,15 @@
+articles: 10
+max article minutes: 15
+max total minutes: 45
+
+# One source per line:  Name | address
+# The address can be a feed or a blog's front page. Put # in front of a line to pause it.
+# Add "| feed" at the end when the feed itself holds the whole post, as with comics.
+# Add "| only: Label" to use only posts that show that label beside their title.
+
+xkcd | https://xkcd.com/atom.xml | feed
+Meta Engineering | https://engineering.fb.com/feed/
+Snowflake Engineering | https://www.snowflake.com/en/blog/engineering/
+Shepherd | https://www.shepherdinsurance.com/blog | only: Engineering & Product
+Claude | https://claude.dev/rss.xml
+PlanetScale | https://planetscale.com/blog/feed.atom | only: Engineering

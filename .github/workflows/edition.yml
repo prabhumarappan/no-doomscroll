@@ -1,0 +1,49 @@
+name: Daily edition
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+      timezone: "America/New_York"
+    - cron: "7 5 * * *"                 # a second chance; does nothing when the first one worked
+      timezone: "America/New_York"
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "rehearse changes nothing; topup and remove change today's edition"
+        type: choice
+        options: [rehearse, make, topup, remove]
+        default: rehearse
+      url:
+        description: "For remove: the article's own address"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edition
+  cancel-in-progress: false
+
+jobs:
+  edition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TZ: America/New_York
+      TASK: ${{ inputs.task || 'make' }}
+      ARTICLE: ${{ inputs.url }}
+      EDITION_URL: https://daily.prabhum.workers.dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install --quiet --disable-pip-version-check -r requirements.txt
+      - env:
+          EDITION_UPLOAD_TOKEN: ${{ secrets.EDITION_UPLOAD_TOKEN }}
+        run: |
+          export EDITION_DATA="$RUNNER_TEMP/data" EDITION_SOURCES="$RUNNER_TEMP/sources.txt"
+          python edition.py morning "$TASK" ${ARTICLE:+"$ARTICLE"}
