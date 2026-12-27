@@ -58,6 +58,17 @@ def fetch(url, limit=15_000_000):
         return r.geturl(), body
 
 
+def parse_page(raw):
+    """Parse a web page. lxml reads one that doesn't declare its encoding as Latin-1, so try UTF-8 before that."""
+    if not re.search(rb"<meta[^>]+charset", raw, re.I):
+        try:
+            raw.decode("utf-8")
+            return lxml.html.fromstring(raw, parser=lxml.html.HTMLParser(encoding="utf-8"))
+        except UnicodeDecodeError:
+            pass
+    return lxml.html.fromstring(raw)
+
+
 def canonical(url):
     p = urlsplit(url.strip())
     query = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
@@ -123,7 +134,7 @@ def discover(source, get=fetch):
     base, raw = get(source["url"])
     feed = feedparser.parse(raw)
     if not feed.entries:
-        page = lxml.html.fromstring(raw)
+        page = parse_page(raw)
         for link in page.xpath("//link[@rel='alternate'][contains(@type,'rss') or contains(@type,'atom')]/@href"):
             try:
                 feed = feedparser.parse(get(urljoin(base, link))[1])
@@ -244,7 +255,7 @@ def plain(text):
 def has_label(raw, label):
     """Whether a post's page carries this label as its own. Only the space around the post's title counts,
     because menus and cards for related posts show labels too."""
-    page = lxml.html.fromstring(raw)
+    page = parse_page(raw)
     label = plain(label)
     if label in map(plain, page.xpath("//meta[@property='article:section' or @property='article:tag']/@content")):
         return True
@@ -424,7 +435,7 @@ def load_article(item, get=fetch):
         body = clean(item["body"], base)
     else:
         base, raw = get(item["url"])
-        page = lxml.html.fromstring(raw)
+        page = parse_page(raw)
         meta = page.xpath("//meta[@property='og:title']/@content")
         site = page.xpath("//meta[@property='og:site_name']/@content")
         prepare(page)

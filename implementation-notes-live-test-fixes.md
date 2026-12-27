@@ -44,6 +44,7 @@
 - Prabhu asked on 2026-12-26 to stay signed in to Cloudflare after the next sign-in. Use only the scopes in README.md. To sign out: `cd cloudflare && npx wrangler logout`. The sign-in is kept in `~/Library/Preferences/.wrangler/config/`, outside the repository; it should be readable only by this user (`chmod 600`).
 
 ## Surprises / gotchas
+- blog.jsbarretto.com names its encoding only in the HTTP header, which `fetch` drops, and lxml then assumes Latin-1 ("â" for apostrophes). `parse_page` tries UTF-8 first when the HTML declares nothing.
 - Cloudflare KV lists lagged about 30 seconds behind in a live check; reading one entry by name did not. So saving, removing and undoing check the entry itself, the browser remembers its own removals for two minutes (a cookie), and the extension its own changes.
 - Saving an article again after three failed tries did nothing, because it still counted as waiting. Fixed.
 - Snowflake answers 403 to the program since 2026-12-25, for its list and its posts. A site that refuses is now asked once a day and its posts keep their tries.
