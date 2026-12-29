@@ -48,6 +48,7 @@
 ## Surprises / gotchas
 - stripe.dev shows a post's topics only as `/topic/` links in a column beside the text, not in its feed or by the title. `has_label` counts such links in `<main>` when the nearest box with a heading is the article (title or long paragraphs), not a card for another post.
 - Add a source that needs new label code only after that code is on main. The old code would mark its posts as unlabelled, and they stay left out until the `only:` line changes.
+- blog.jsbarretto.com names its encoding only in the HTTP header, which `fetch` drops, and lxml then assumes Latin-1 ("â" for apostrophes). `parse_page` tries UTF-8 first when the HTML declares nothing.
 - Cloudflare KV lists lagged about 30 seconds behind in a live check; reading one entry by name did not. So saving, removing and undoing check the entry itself, the browser remembers its own removals for two minutes (a cookie), and the extension its own changes.
 - Saving an article again after three failed tries did nothing, because it still counted as waiting. Fixed.
 - Snowflake answers 403 to the program since 2026-12-25, for its list and its posts. A site that refuses is now asked once a day and its posts keep their tries.

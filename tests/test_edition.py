@@ -1253,3 +1253,16 @@ def test_a_removal_that_was_undone_keeps_its_day_even_if_the_job_had_already_app
     assert "b 1" not in online.run(LATER, web)
     assert [a["due"] for a in online.summary["waiting"]] == ["2026-12-28"]
     assert "b 1" in online.run(LATER + dt.timedelta(days=1), web)
+
+
+@pytest.mark.parametrize("head, encoding", [
+    ("", "utf-8"),                                                          # nothing declared: UTF-8 is tried first
+    ("", "cp1252"),                                                         # not UTF-8, so guessed as before
+    ('<meta charset="windows-1252">', "cp1252"),
+    ('<meta http-equiv="Content-Type" content="text/html; charset=windows-1251">', "cp1251"),
+])
+def test_text_is_read_in_the_right_encoding(head, encoding):
+    words = "Привет, мир. " if encoding == "cp1251" else "The café’s “joy” isn’t gone. " if encoding == "utf-8" or head else "The café is open. "
+    raw = f"<html><head>{head}<title>A post</title></head><body><article><p>{words * 40}</p></article></body></html>".encode(encoding)
+    item = {"url": "https://a.example/post", "title": "", "source": "A", "feed_only": 0, "body": "", "published": None}
+    assert words.strip() in ed.load_article(item, lambda url: (url, raw))["body"].text_content()
