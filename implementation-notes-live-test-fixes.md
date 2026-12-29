@@ -43,7 +43,11 @@
 - Job and Worker can be updated in either order: the job ignores a 404 for the new addresses. Both mixes were run.
 - Prabhu asked on 2026-12-26 to stay signed in to Cloudflare after the next sign-in. Use only the scopes in README.md. To sign out: `cd cloudflare && npx wrangler logout`. The sign-in is kept in `~/Library/Preferences/.wrangler/config/`, outside the repository; it should be readable only by this user (`chmod 600`).
 
+- `only:` takes several labels with commas between them, rather than one source per topic: all of stripe.dev's topic pages name the same feed, and a post in two topics would need sorting out. Any one label is enough.
+
 ## Surprises / gotchas
+- stripe.dev shows a post's topics only as `/topic/` links in a column beside the text, not in its feed or by the title. `has_label` counts such links in `<main>` when the nearest box with a heading is the article (title or long paragraphs), not a card for another post.
+- Add a source that needs new label code only after that code is on main. The old code would mark its posts as unlabelled, and they stay left out until the `only:` line changes.
 - Cloudflare KV lists lagged about 30 seconds behind in a live check; reading one entry by name did not. So saving, removing and undoing check the entry itself, the browser remembers its own removals for two minutes (a cookie), and the extension its own changes.
 - Saving an article again after three failed tries did nothing, because it still counted as waiting. Fixed.
 - Snowflake answers 403 to the program since 2026-12-25, for its list and its posts. A site that refuses is now asked once a day and its posts keep their tries.

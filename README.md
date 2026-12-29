@@ -148,6 +148,8 @@ To use only part of a blog, add the label its posts carry:
 
     Shepherd | https://www.shepherdinsurance.com/blog | only: Engineering & Product
 
+For any of several labels, put commas between them, as in `only: Engineering, AI`.
+
 A post is used only if its own page shows that whole label beside the title (capitals don't matter; it may
 have other labels too). Posts without it are left out and not fetched again until you change or remove the
 label. Articles you save yourself are never left out. If no post has the label, or posts that had it stop

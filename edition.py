@@ -242,11 +242,11 @@ def plain(text):
 
 
 def has_label(raw, label):
-    """Whether a post's page carries this label as its own. Only the space around the post's title counts,
-    because menus and cards for related posts show labels too."""
+    """Whether a post's page carries this label, or one of several with commas between them, as its own. Only the
+    space around the post's title counts, because menus and cards for related posts show labels too."""
     page = lxml.html.fromstring(raw)
-    label = plain(label)
-    if label in map(plain, page.xpath("//meta[@property='article:section' or @property='article:tag']/@content")):
+    labels = {plain(part) for part in label.split(",")} - {""}
+    if labels.intersection(map(plain, page.xpath("//meta[@property='article:section' or @property='article:tag']/@content"))):
         return True
     heads = page.xpath("//h1")
     if not heads:
@@ -260,14 +260,23 @@ def has_label(raw, label):
                                    or any(len(p.text_content()) > 200 for p in up.xpath(".//p"))):
             break                             # past the title's block and into the article
         around = up
-    if any(plain(el.text_content()).strip(" ,") == label
+    if any(plain(el.text_content()).strip(" ,") in labels
            for el in around.xpath(".//*[not(ancestor-or-self::nav or ancestor-or-self::h1)]")):
         return True
     # Some sites put the category link in a short line of its own, just above the article.
     above = around.xpath("ancestor-or-self::*[ancestor::main]/preceding-sibling::*[not(self::nav or self::header)]")
-    return any(plain(a.text_content()).strip(" ,") == label for line in above
-               if len(line.text_content()) < 200 and not line.xpath(".//h1 | .//h2 | .//h3 | .//nav")
-               for a in line.xpath("descendant-or-self::a[contains(@href, '/category/')]"))
+    if any(plain(a.text_content()).strip(" ,") in labels for line in above
+           if len(line.text_content()) < 200 and not line.xpath(".//h1 | .//h2 | .//h3 | .//nav")
+           for a in line.xpath("descendant-or-self::a[contains(@href, '/category/')]")):
+        return True
+    # Others link the post's topics in a column beside the text. The nearest box with a heading must then be the article
+    # itself, with the title or long paragraphs in it, and not a card for another post.
+    for a in page.xpath("//main//a[contains(@href, '/topic/')][not(ancestor::nav or ancestor::footer or ancestor::aside)]"):
+        if plain(a.text_content()).strip(" ,") in labels:
+            box = next((up for up in a.iterancestors() if up.xpath(".//h1 | .//h2 | .//h3 | .//h4")), None)
+            if box is not None and (head in box.iter("h1") or any(len(p.text_content()) > 200 for p in box.iter("p"))):
+                return True
+    return False
 
 
 # ---------- articles ----------

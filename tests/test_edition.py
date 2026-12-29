@@ -755,6 +755,30 @@ def test_a_category_link_just_above_the_article_counts():
     assert not ed.has_label(page("Product", menu=f"<div><h2>Other post</h2>{link}</div>"), "Engineering")
 
 
+def test_topic_links_in_a_column_beside_the_text_count():
+    topic = lambda name: f"<a href='/blog/topic/{name.lower().replace(' ', '%20')}'>{name}</a>"
+    def page(*topics, more="", menu=""):
+        return (f"<html><head><title>Post</title></head><body><main><nav>{menu}</nav><section><h1>Post</h1></section>"
+                f"<section><div><div>Topics <span>{''.join(map(topic, topics))}</span></div></div><div><h2>Part</h2>{PROSE}</div></section>"
+                f"<section>{more}</section></main></body></html>").encode()
+    assert ed.has_label(page("AI", "Best Practices"), "Best Practices")
+    assert not ed.has_label(page("AI Research"), "AI")
+    assert not ed.has_label(page("Payments", menu=topic("AI")), "AI")
+    assert not ed.has_label(page("Payments", more=f"<div><h3>Other post</h3><p>{topic('AI')}</p></div>"), "AI")
+
+
+def test_only_takes_several_labels_and_uses_a_post_with_two_of_them_once():
+    ed.SOURCES.write_text("Tagged | https://tag.test/blog | only: Engineering, best practices\n")
+    web, asked, grab = tag_site(post_with_both=["Engineering", "Best Practices"], company_news_one=["Press"],
+                                post_with_second=["Press", "Best Practices"], practices_of_others=["Practices"])
+    path = ed.build(DAY, grab)
+    assert titles(path) == ["post_with_both", "post_with_second"] and "Not in this edition" not in front(path)
+    asked.clear()
+    assert ed.build(NEXT, grab) is None
+    assert not [u for u in asked if "company-news" in u or "of-others" in u]
+    assert not ed.has_label(tagged("My post"), "Engineering, ")       # a stray comma is not a label
+
+
 def test_blurbs_are_passed_over_for_good_but_comics_and_saved_ones_are_not(monkeypatch):
     monkeypatch.setattr(ed, "MIN_WORDS", 500)          # each made-up post starts with 325
     words = lambda n: "<p>" + "wording " * n + "</p>"
