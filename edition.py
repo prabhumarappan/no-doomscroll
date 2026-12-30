@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A small daily edition: a few good articles, then it ends. See README.md."""
-import argparse, base64, calendar, datetime as dt, gzip, hashlib, hmac, html, io, ipaddress, json, os, plistlib, re, secrets, socket, sqlite3
-import subprocess, sys, threading, time, traceback, urllib.error, urllib.request, uuid, zipfile
+import argparse, base64, calendar, copy, datetime as dt, functools, gzip, hashlib, hmac, html, io, ipaddress, json, os, plistlib, re, secrets, socket
+import sqlite3, subprocess, sys, threading, time, traceback, urllib.error, urllib.request, uuid, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import feedparser
 import lxml.html
+import resvg_py
 from lxml import etree
 from PIL import Image
 from readability import Document
@@ -23,6 +24,7 @@ MIN_WORDS = 200                               # new posts with fewer are blurbs 
 MAX_TRIES = 3
 PORT = 8321
 AGENT_FILE = Path.home() / "Library/LaunchAgents/local.no-doomscroll.edition.plist"
+MOST_COLUMNS = 7                              # a table with more is cut into several
 MOST_TRIED = 40                               # posts looked at for one edition, so a hunt for short ones ends
 PAUSE = 1                                     # seconds to wait after a page that "only:" turned down
 AGENT = "Mozilla/5.0 (compatible; daily-edition/1.0)"
@@ -308,8 +310,11 @@ def image_address(el, base):
 
 def prepare(page):
     """Readability drops headings, code and pictures because of the wrappers around them, so remove those first."""
-    for el in page.xpath("//button"):
+    for el in page.xpath("//button | //template"):
         el.drop_tree()
+    for el in page.xpath("/html | //body"):    # some pages hide themselves until their script runs, and it drops what is hidden
+        el.attrib.pop("style", None)
+        el.attrib.pop("hidden", None)
     for el in page.xpath("//*[@class]"):
         if re.search(r"visually-?hidden|sr-only|screen-reader", el.get("class"), re.I):
             el.drop_tree()
@@ -419,8 +424,63 @@ def clean(fragment, base):
     return root
 
 
+def draw_svg(raw):
+    """Turn an SVG drawing into a PNG. Nothing in it is run, and nothing outside it is loaded."""
+    root = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
+    if etree.QName(root).localname != "svg":
+        raise ValueError("not an SVG drawing")
+    for el in list(root.iter("{*}script", "{*}foreignObject")):
+        el.getparent().remove(el)
+    for el in root.iter("*"):
+        for name, value in el.attrib.items():
+            if etree.QName(name).localname == "href" and not value.strip().startswith(("#", "data:")):
+                del el.attrib[name]
+    size = [re.fullmatch(r"\s*([\d.]+)(px)?\s*", root.get(side, "")) for side in ("width", "height")]
+    box = re.split(r"[\s,]+", root.get("viewBox", "").strip())
+    width, height = (float(m[1]) for m in size) if all(size) else (float(n) for n in box[2:4])
+    if width < 40 or height < 40:
+        raise ValueError("an icon")
+    if root.find(".//{*}text") is not None and not has_fonts():
+        raise ValueError("no fonts here to write its text with")
+    return resvg_py.svg_to_bytes(svg_string=etree.tostring(root, encoding="unicode"), background="white",
+                                 width=max(1, round(width * min(2, 1400 / width, 1800 / height))))
+
+
+@functools.cache
+def has_fonts():
+    """Without any font, text is left out of a drawing with no error, so see whether a letter leaves a mark."""
+    letter = '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><text x="10" y="50" font-size="50">H</text></svg>'
+    png = resvg_py.svg_to_bytes(svg_string=letter, background="white")
+    return Image.open(io.BytesIO(png)).convert("L").getextrema()[0] < 128
+
+
+def split_wide(body):
+    """Cut a table with too many columns for a phone or e-reader into several, each starting with its first column."""
+    for table in list(body.iter("table")):
+        rows = [[c for c in row if c.tag in ("td", "th")] for row in table.iter("tr")]
+        columns = len(rows[0]) if rows else 0
+        if (columns <= MOST_COLUMNS or any(len(row) != columns for row in rows) or table.find(".//table") is not None
+                or table.xpath(".//*[@colspan or @rowspan]")):
+            continue
+        parts = -(-(columns - 1) // (MOST_COLUMNS - 1))
+        each = -(-(columns - 1) // parts)             # about the same number in each
+        for first in reversed(range(1, columns, each)):
+            part = copy.deepcopy(table) if first > 1 else table
+            for row in part.iter("tr"):
+                for n, cell in enumerate([c for c in row if c.tag in ("td", "th")]):
+                    if n and not first <= n < first + each:
+                        row.remove(cell)
+            if first > 1:
+                part.tail, table.tail = table.tail, None
+                for caption in part.findall("caption"):
+                    part.remove(caption)
+                table.addnext(part)
+
+
 def shrink(raw):
     """Return (extension, bytes) in a format every reader can show."""
+    if re.match(rb"(\xef\xbb\xbf)?\s*<(svg|\?xml|!--|!DOCTYPE svg)", raw):
+        raw = draw_svg(raw)
     im = Image.open(io.BytesIO(raw))
     im.seek(0)
     if im.width < 40 or im.height < 40:
@@ -481,6 +541,7 @@ def load_article(item, get=fetch):
     if item["feed_only"] and not images and not body.text_content().strip():
         raise ValueError("the feed entry is empty")
     words = len(body.text_content().split())
+    split_wide(body)
     return {"title": " ".join((title or item["url"]).split()), "source": item["source"], "url": item["url"],
             "body": body, "images": images, "words": words, "minutes": max(1, round(words / 230))}
 
@@ -490,6 +551,10 @@ def load_article(item, get=fetch):
 CSS = """body{font-family:Georgia,serif;line-height:1.55;max-width:42em;margin:0 auto;padding:1em}
 img{max-width:100%;height:auto}pre{white-space:pre-wrap;font-size:.85em}h1{line-height:1.2}
 .by{color:#666;font-size:.9em}li{margin:.5em 0}
+table{border-collapse:collapse;font-size:.85em;line-height:1.35;margin:1em 0}
+td,th{border:1px solid #999;padding:.3em .4em;text-align:left;vertical-align:top}
+figure{margin:1em 0}
+@media (max-width:480px){table{display:block;overflow-x:auto;font-size:.72em}td,th{padding:.3em}}
 @media (prefers-color-scheme:dark){body{background:#161616;color:#ddd}a{color:#9bf}.by{color:#999}}"""
 
 
@@ -1182,6 +1247,7 @@ def remembering(get):
 
 def check_sources(get):
     """Say for each source whether its list and a whole article can be read from here."""
+    print("SVG drawings: " + ("their text can be written" if has_fonts() else "FAILED: no fonts here, so those with text are left out"))
     for s in parse_sources(SOURCES.read_text()):
         try:
             posts = discover(s, get)
