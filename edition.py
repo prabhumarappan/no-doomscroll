@@ -483,6 +483,22 @@ WIDE_CSS = """.whole{display:none}
 position:relative;left:50%;transform:translateX(-50%)}.whole table{font-size:.7em}}"""
 
 
+def join_parts(table):
+    """Returns the table that split_wide cut, whole again, and its other parts. Changes nothing."""
+    local = lambda el: etree.QName(el).localname
+    rows = lambda t: [el for el in t.iter(etree.Element) if local(el) == "tr"]
+    whole, others = copy.deepcopy(table), []
+    whole.tail = None
+    del whole.attrib["class"]
+    part = table.getnext()
+    while part is not None and part.get("class") == "part more":
+        for row, more in zip(rows(whole), rows(part)):
+            row.extend(copy.deepcopy([c for c in more if local(c) in ("td", "th")][1:]))
+        others.append(part)
+        part = part.getnext()
+    return whole, others
+
+
 def for_browser(raw):
     """An edition's page for a browser: tables that split_wide cut are also there whole, for screens with the room.
     The book itself has only the parts, as an e-reader may ignore the rule that hides one or the other."""
@@ -490,18 +506,9 @@ def for_browser(raw):
         return raw
     root = etree.fromstring(raw)
     tag = lambda name: "{http://www.w3.org/1999/xhtml}" + name
-    cells = lambda row: [c for c in row if c.tag in (tag("td"), tag("th"))]
     for table in root.xpath("//*[@class='part']"):
         whole = etree.Element(tag("div"), {"class": "whole"})
-        joined = copy.deepcopy(table)
-        joined.tail = None
-        del joined.attrib["class"]
-        whole.append(joined)
-        part = table.getnext()
-        while part is not None and part.get("class") == "part more":
-            for row, more in zip(joined.iter(tag("tr")), part.iter(tag("tr"))):
-                row.extend(copy.deepcopy(cells(more)[1:]))
-            part = part.getnext()
+        whole.append(join_parts(table)[0])
         table.addprevious(whole)
     etree.SubElement(root.find(tag("head")), tag("style")).text = WIDE_CSS
     return etree.tostring(root, encoding="utf-8", xml_declaration=True, doctype="<!DOCTYPE html>")
@@ -1043,6 +1050,14 @@ def article_feed(base, token):
             seen.add(a["url"])
             for img in a["body"].iter("img"):
                 img.set("src", f"{base}/feed/{token}/{path.stem}/{img.get('src')}")
+            for table in a["body"].xpath(".//table[@class='part']"):    # whole, in a box that scrolls if the app allows it
+                whole, others = join_parts(table)
+                box = etree.Element("div", style="overflow-x:auto")
+                box.append(whole)
+                box.tail = (others or [table])[-1].tail
+                for part in others:
+                    part.getparent().remove(part)
+                table.getparent().replace(table, box)
             body = etree.tostring(a["body"], encoding="unicode", method="html", with_tail=False)
             when = (start - dt.timedelta(minutes=n)).strftime("%Y-%m-%dT%H:%M:%SZ")   # apps show the newest first
             entries.append(f'<entry><title>{e(a["title"])}</title><id>{e(a["url"])}</id><link href="{e(a["url"])}"/>'
