@@ -51,6 +51,9 @@
 - The RSS feed has each cut table whole, in a box with an inline `overflow-x:auto`. An app may ignore the style, and a phone may then squash or cut off the table; both versions with one hidden would risk showing both.
 - Table type is .75em with .3em padding: at .85em KOReader (1236x1648, 300 dpi) broke words inside narrow columns, and `white-space:nowrap` doesn't stop it there. Headings are set left because KOReader justifies them otherwise.
 
+- The Worker starts the job (one cron, `17,42 8,9 * * *` in UTC) and acts only when it is 4 in New York, so clock changes need no edits. It goes by the planned time, not the actual one. A duplicate start is harmless: `make` stops when the edition exists.
+- The home page's note about a refused key is tied to a short hash of that key, so it goes away once a new key is set.
+
 ## Surprises / gotchas
 - Seen in KOReader and left as they are: headings with an anchor link keep a trailing "#", and emoji show as "?".
 - theconsensus.dev hides its whole body until its script runs, and readability drops anything hidden, so nothing was left. `prepare` takes that off `<html>` and `<body>` only. The site shows the same text to visitors who aren't signed in.

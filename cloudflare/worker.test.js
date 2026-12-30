@@ -540,3 +540,122 @@ test("another website cannot remove an article", async () => {
   assert.equal((await post("/saved", { article: await mark(ARTICLE) }, { ...READER, Origin: "https://evil.test" })).status, 403);
   assert.equal((await inbox()).length, 1);
 });
+
+// ---------- the morning timer ----------
+
+const clockTick = (time) => worker.scheduled({ scheduledTime: Date.parse(time) }, env);
+
+/** Stands in for GitHub. Returns the requests it gets. */
+function github(t, answer = () => new Response(null, { status: 204 })) {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, ...options, body: JSON.parse(options.body) });
+    return answer();
+  });
+  return calls;
+}
+const front = async () => (await ask("/", READER)).text();
+
+test("the timer starts the job on main once, at 4:17 in New York", async (t) => {
+  const calls = github(t);
+  env.GITHUB_JOB_KEY = "secret-key\n";
+  for (const time of ["08:17", "08:42"]) await clockTick(`2026-12-31T${time}:00Z`);
+  assert.equal(calls.length, 0);
+  await clockTick("2026-12-31T09:17:00Z");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://api.github.com/repos/prabhumarappan/no-doomscroll/actions/workflows/edition.yml/dispatches");
+  assert.deepEqual(calls[0].body, { ref: "main", inputs: { task: "make" } });
+  assert.equal(calls[0].headers.Authorization, "Bearer secret-key");
+  assert.ok(calls[0].headers["User-Agent"]);
+  assert.doesNotMatch(await front(), /timer/);
+});
+
+test("every day of two years has one first try at 4:17 and one second try at 4:42, clock changes included", async (t) => {
+  const calls = github(t);
+  env.GITHUB_JOB_KEY = "secret-key";
+  const clock = new Intl.DateTimeFormat("en-GB", { timeZone: "America/New_York", dateStyle: "short", timeStyle: "short" });
+  const seen = [];
+  for (let day = Date.parse("2026-01-01T00:00Z"); day < Date.parse("2028-01-01T00:00Z"); day += 86400000)
+    for (const minutes of [497, 522, 557, 582]) {                   // 8:17, 8:42, 9:17 and 9:42
+      const before = calls.length;
+      await worker.scheduled({ scheduledTime: day + minutes * 60000 }, env);
+      if (calls.length > before) seen.push(clock.format(day + minutes * 60000));
+    }
+  assert.equal(seen.length, 2 * 730);
+  assert.equal(new Set(seen).size, seen.length);
+  assert.ok(seen.every((time, n) => time.endsWith(n % 2 ? "04:42" : "04:17")));
+  for (const day of ["08/03/2026", "01/11/2026", "14/03/2027", "07/11/2027"]) assert.ok(seen.includes(`${day}, 04:17`));
+});
+
+test("neither try starts the job when today's edition is there", async (t) => {
+  const calls = github(t);
+  env.GITHUB_JOB_KEY = "secret-key";
+  await publish();
+  await clockTick(`${DAY}T09:17:00Z`);
+  await clockTick(`${DAY}T09:42:00Z`);
+  assert.equal(calls.length, 0);
+  await clockTick("2026-12-26T09:42:00Z");                              // yesterday's doesn't count
+  assert.equal(calls.length, 1);
+});
+
+test("without a key nothing is sent, the front page says so, and the rest works", async (t) => {
+  const calls = github(t);
+  await publish();
+  await clockTick("2026-12-31T09:17:00Z");
+  assert.equal(calls.length, 0);
+  assert.match(await front(), /timer has no GitHub key/);
+  assert.match(await front(), /25 December 2026/);
+  assert.doesNotMatch(await (await ask("/")).text(), /timer/);
+});
+
+test("a refused key is noted until a new one is set, and is never shown or kept", async (t) => {
+  let status = 401;
+  github(t, () => new Response("{}", { status }));
+  for (status of [401, 403, 404]) {
+    env.GITHUB_JOB_KEY = "secret-key";
+    await clockTick("2026-12-31T09:17:00Z");
+    assert.match(await front(), /GitHub refused the morning timer/);
+  }
+  assert.ok(![...env.EDITIONS.data.values()].some(({ value }) => String(value).includes("secret-key")));
+  assert.ok(!(await front()).includes("secret-key"));
+  env.GITHUB_JOB_KEY = "another-key";
+  assert.doesNotMatch(await front(), /timer/);
+});
+
+test("trouble at GitHub or on the way there never throws, and goes once a start works", async (t) => {
+  let answer = () => new Response("", { status: 503 });
+  github(t, () => answer());
+  env.GITHUB_JOB_KEY = "secret-key";
+  await clockTick("2026-12-31T09:17:00Z");
+  assert.match(await front(), /couldn't start the last edition/);
+  answer = () => { throw new TypeError("no network"); };
+  await clockTick("2026-12-31T09:17:00Z");
+  assert.match(await front(), /couldn't start the last edition/);
+  answer = () => new Response(null, { status: 204 });
+  await clockTick("2026-12-31T09:42:00Z");
+  assert.doesNotMatch(await front(), /timer/);
+});
+
+test("a key about to expire is noted two weeks ahead", async (t) => {
+  let days = 0;
+  const date = () => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+  github(t, () => new Response(null, { status: 204, headers: { "github-authentication-token-expiration": `${date()} 12:00:00 UTC` } }));
+  env.GITHUB_JOB_KEY = "secret-key";
+  for (const [ahead, note] of [[60, null], [10, /key expires on/], [-1, /has expired/]]) {
+    days = ahead;
+    await clockTick("2026-12-31T09:17:00Z");
+    if (note) assert.match(await front(), note);
+    else assert.doesNotMatch(await front(), /timer/);
+  }
+});
+
+test("the key can be tried with a rehearsal, by the job's own token only", async (t) => {
+  const calls = github(t);
+  const go = (headers) => ask("/upload/rehearsal", headers, { method: "POST" });
+  for (const headers of [{}, READER]) assert.equal((await go(headers)).status, 401);
+  assert.deepEqual([(await go(MAC)).status, calls.length], [502, 0]);
+  env.GITHUB_JOB_KEY = "secret-key";
+  const r = await go(MAC);
+  assert.deepEqual([r.status, await r.json()], [200, { trouble: null, status: 204, ends: null }]);
+  assert.deepEqual(calls.map((c) => c.body.inputs.task), ["rehearse"]);
+});

@@ -87,6 +87,20 @@ of each of the last 10 days, at `/upload/state/<date>` for whoever has the uploa
 
 A site may refuse GitHub's computers, or any program. It is then asked once a day, and the front page says so.
 
+### Starting on time
+
+GitHub's schedule can be hours late, so the Worker starts the job at 4:17 New York time, and at 4:42 if the edition isn't
+there yet. GitHub's own schedule stays as the backup. The Worker needs a GitHub key for this, made once:
+
+1. On GitHub: Settings > Developer settings > Personal access tokens > Fine-grained tokens > Generate new token. Under
+   "Only select repositories" choose this one, and under Repository permissions set Actions to "Read and write".
+2. In `cloudflare/`, signed in to wrangler as above, run this and paste the key when it asks. It isn't shown.
+
+       npx wrangler secret put GITHUB_JOB_KEY
+
+The front page says when the key is missing, was refused, or expires within two weeks; replace it the same way. To try a
+key without changing any edition, send `POST /upload/rehearsal` with the upload token.
+
 ## Saving from the browser
 
 `extension/` is a small extension for Brave, Chrome or Edge. Its toolbar button (or Alt+Shift+S) opens a popup that saves
