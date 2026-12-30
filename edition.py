@@ -549,12 +549,12 @@ def load_article(item, get=fetch):
 # ---------- the edition file ----------
 
 CSS = """body{font-family:Georgia,serif;line-height:1.55;max-width:42em;margin:0 auto;padding:1em}
-img{max-width:100%;height:auto}pre{white-space:pre-wrap;font-size:.85em}h1{line-height:1.2}
+img{max-width:100%;height:auto}pre{white-space:pre-wrap;font-size:.85em}h1{line-height:1.2}h1,h2,h3,h4{text-align:left}
 .by{color:#666;font-size:.9em}li{margin:.5em 0}
-table{border-collapse:collapse;font-size:.85em;line-height:1.35;margin:1em 0}
-td,th{border:1px solid #999;padding:.3em .4em;text-align:left;vertical-align:top}
+table{border-collapse:collapse;font-size:.75em;line-height:1.35;margin:1em 0}
+td,th{border:1px solid #999;padding:.3em;text-align:left;vertical-align:top}
 figure{margin:1em 0}
-@media (max-width:480px){table{display:block;overflow-x:auto;font-size:.72em}td,th{padding:.3em}}
+@media (max-width:480px){table{display:block;overflow-x:auto;font-size:.72em}}
 @media (prefers-color-scheme:dark){body{background:#161616;color:#ddd}a{color:#9bf}.by{color:#999}}"""
 
 
