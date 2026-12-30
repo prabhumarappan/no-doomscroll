@@ -45,7 +45,13 @@
 
 - `only:` takes several labels with commas between them, rather than one source per topic: all of stripe.dev's topic pages name the same feed, and a post in two topics would need sorting out. Any one label is enough.
 
+- SVG pictures are turned into PNG with resvg: a wheel with no system libraries, which runs no scripts and fetches nothing. Scripts and links to outside files are taken out first anyway. Without fonts it leaves text out silently, so a test letter is drawn first and the picture is dropped, as before, if that fails.
+- Tables over 7 columns are cut into several, each with the first column repeated. Scrolling sideways doesn't work on an e-reader, and smaller type was unreadable. The reading time counts the table once.
+- Table type is .75em with .3em padding: at .85em KOReader (1236x1648, 300 dpi) broke words inside narrow columns, and `white-space:nowrap` doesn't stop it there. Headings are set left because KOReader justifies them otherwise.
+
 ## Surprises / gotchas
+- Seen in KOReader and left as they are: headings with an anchor link keep a trailing "#", and emoji show as "?".
+- theconsensus.dev hides its whole body until its script runs, and readability drops anything hidden, so nothing was left. `prepare` takes that off `<html>` and `<body>` only. The site shows the same text to visitors who aren't signed in.
 - stripe.dev shows a post's topics only as `/topic/` links in a column beside the text, not in its feed or by the title. `has_label` counts such links in `<main>` when the nearest box with a heading is the article (title or long paragraphs), not a card for another post.
 - Add a source that needs new label code only after that code is on main. The old code would mark its posts as unlabelled, and they stay left out until the `only:` line changes.
 - blog.jsbarretto.com names its encoding only in the HTTP header, which `fetch` drops, and lxml then assumes Latin-1 ("â" for apostrophes). `parse_page` tries UTF-8 first when the HTML declares nothing.
@@ -54,7 +60,7 @@
 - Snowflake answers 403 to the program since 2026-12-25, for its list and its posts. A site that refuses is now asked once a day and its posts keep their tries.
 - PlanetScale's category link sits above the article, outside the title's block, so `has_label` also accepts a `/category/` link in a short line just before it.
 - Readability dropped headings whose id held words like "tool" or "comment", headings that link to themselves (all of PlanetScale's), and short bulleted lists with links. `prepare` now guards all three.
-- PlanetScale's figures are iframes; their `title` descriptions are kept as text. claude.dev's SVG diagrams are still lost.
+- PlanetScale's figures are iframes; their `title` descriptions are kept as text. SVG diagrams written into the page itself (claude.dev) are still lost; those that are files are kept.
 - Shepherd's post header contains a breadcrumb `<nav>`, so "contains a nav" can't be used to spot the site's own header.
 - readability drops a `div` that holds only a `<pre>` or only an image ("too short" / "no content"), and any element whose class contains "header", chapter headings included.
 - Posts found on a front page have no date. Each row used to get its own `first_seen`, so the *last* link on the page looked newest.

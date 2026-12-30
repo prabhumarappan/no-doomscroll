@@ -1266,3 +1266,65 @@ def test_text_is_read_in_the_right_encoding(head, encoding):
     raw = f"<html><head>{head}<title>A post</title></head><body><article><p>{words * 40}</p></article></body></html>".encode(encoding)
     item = {"url": "https://a.example/post", "title": "", "source": "A", "feed_only": 0, "body": "", "published": None}
     assert words.strip() in ed.load_article(item, lambda url: (url, raw))["body"].text_content()
+
+
+SVG = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink" viewBox="0 0 200 100">'
+       '<rect width="100" height="100" fill="#000"/>{}</svg>')
+
+
+def drawing(svg):
+    ext, data = ed.shrink(svg.encode())
+    return ext, Image.open(io.BytesIO(data)).convert("L")
+
+
+def test_an_svg_drawing_becomes_a_picture():
+    ext, im = drawing('<?xml version="1.0"?>\n<!-- made by hand -->' + SVG.format(""))
+    assert ext == "png" and im.size == (400, 200) and im.getpixel((50, 50)) == 0 and im.getpixel((300, 100)) == 255
+    assert drawing(SVG.format("").replace('viewBox="0 0 200 100"', 'width="9000px" height="9000"'))[1].size[0] == 1400
+    with pytest.raises(ValueError, match="icon"):
+        drawing(SVG.format("").replace("200 100", "24 24"))
+
+
+def test_nothing_in_an_svg_is_run_or_loaded(tmp_path):
+    Image.new("RGB", (100, 100), "black").save(tmp_path / "secret.png")
+    outside = f'<image x="100" width="100" height="100" x:href="{tmp_path}/secret.png"/><image x="100" width="100" height="100" href="file://{tmp_path}/secret.png"/>'
+    _, im = drawing(SVG.format(outside + '<script>alert(1)</script><foreignObject><p>x</p></foreignObject>'))
+    assert im.getpixel((300, 100)) == 255
+    with pytest.raises(Exception):
+        drawing(f'<!DOCTYPE svg [<!ENTITY s SYSTEM "file://{tmp_path}/secret.png">]>' + SVG.format("<text>&s;</text>"))
+
+
+def test_a_drawing_with_text_is_left_out_where_there_are_no_fonts(monkeypatch):
+    monkeypatch.setattr(ed, "has_fonts", lambda: False)
+    with pytest.raises(ValueError, match="fonts"):
+        drawing(SVG.format("<text>Words</text>"))
+    drawing(SVG.format(""))
+
+
+def cells(table):
+    return [[c.text_content() for c in row.xpath("./td | ./th")] for row in table.iter("tr")]
+
+
+def test_a_wide_table_is_cut_into_parts_that_repeat_the_first_column():
+    table = lambda n: ("<table><thead><tr>" + "".join(f"<th>h{i}</th>" for i in range(n)) + "</tr></thead><tbody><tr>"
+                       + "".join(f"<td><b>c{i}</b></td>" for i in range(n)) + "</tr></tbody></table>")
+    body = article_with(PROSE + table(16) + "<p>After the wide one.</p>" + table(7) + PROSE)
+    *parts, small = body.iter("table")
+    assert [len(cells(p)[0]) for p in parts] == [6, 6, 6] and len(cells(small)[0]) == 7
+    for row, letter in enumerate("hc"):
+        assert all(cells(p)[row][0] == f"{letter}0" for p in parts)
+        assert [c for p in parts for c in cells(p)[row][1:]] == [f"{letter}{i}" for i in range(1, 16)]
+    text = body.text_content()
+    assert text.index("h15") < text.index("After the wide one.")
+
+
+def test_a_wide_table_with_merged_cells_is_left_whole():
+    body = lxml.html.fromstring("<div><table><tr><th colspan='2'>a</th>" + "<th>b</th>" * 9 + "</tr><tr>" + "<td>c</td>" * 10 + "</tr></table></div>")
+    ed.split_wide(body)
+    assert len(list(body.iter("table"))) == 1
+
+
+def test_a_page_that_hides_itself_until_its_script_runs_is_read():
+    raw = f"<html><head><title>Post</title></head><body style='visibility:hidden'><article><h1>Post</h1>{PROSE * 3}</article></body></html>".encode()
+    item = {"url": "https://hide.test/a", "title": "", "source": "s", "body": "", "feed_only": 0, "published": None}
+    assert "Plain readable words" in ed.load_article(item, lambda url: (url, raw))["body"].text_content()
