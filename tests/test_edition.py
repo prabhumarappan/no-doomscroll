@@ -1318,6 +1318,35 @@ def test_a_wide_table_is_cut_into_parts_that_repeat_the_first_column():
     assert text.index("h15") < text.index("After the wide one.")
 
 
+def test_a_browser_also_gets_a_wide_table_whole(tmp_path):
+    table = lambda name, n: "<table>" + "".join("<tr>" + "".join(f"<td>{name}{r}.{i} é</td>" for i in range(n)) + "</tr>" for r in range(3)) + "</table>"
+    body = article_with(PROSE + table("a", 16) + table("b", 9) + "<p>After.</p>" + table("c", 5) + PROSE)
+    ed.write_epub("2026-12-25", [{"title": "T", "source": "S", "url": "https://a.example/", "minutes": 1, "body": body, "images": {}}], [], tmp_path / "e.epub")
+    with zipfile.ZipFile(tmp_path / "e.epub") as z:
+        raw, front = z.read("OEBPS/article1.xhtml"), z.read("OEBPS/front.xhtml")
+    assert b"whole" not in raw and ed.for_browser(front) == front
+    root = lxml.html.fromstring(ed.for_browser(raw))
+    assert [cells(t) for t in root.xpath("//div[@class='whole']/table")] == [
+        [[f"{name}{r}.{i} é" for i in range(n)] for r in range(3)] for name, n in (("a", 16), ("b", 9))]
+    assert len(root.xpath("//table[starts-with(@class, 'part')]")) == 5 and root.text_content().count("After.") == 1
+    ed.write_epub("2026-12-25", *ed.read_epub(tmp_path / "e.epub"), tmp_path / "again.epub")     # as when an article is added or removed
+    with zipfile.ZipFile(tmp_path / "again.epub") as z:
+        assert ed.for_browser(z.read("OEBPS/article1.xhtml")) == ed.for_browser(raw)
+
+
+def test_the_whole_table_is_uploaded_to_the_page_but_not_in_the_book(monkeypatch):
+    path = ed.DATA / "editions" / "2026-12-25.epub"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = article_with(PROSE + "<table><tr>" + "".join(f"<td>c{i}</td>" for i in range(16)) + "</tr></table>" + PROSE)
+    ed.write_epub("2026-12-25", [{"title": "T", "source": "S", "url": "https://a.example/", "minutes": 1, "body": body, "images": {}}], [], path)
+    sent = {}
+    monkeypatch.setenv("EDITION_URL", "https://daily.example")
+    monkeypatch.setattr(ed, "send", lambda address, body=None, *a, **k: sent.update({address.rsplit("/", 1)[-1]: body}) or ({}, b""))
+    ed.upload()
+    assert b'class="whole"' in sent["article1.xhtml"] and sent["edition.epub"] == path.read_bytes()
+    assert b"whole" not in zipfile.ZipFile(path).read("OEBPS/article1.xhtml") and b'class="whole"' not in sent["feed.xml"]
+
+
 def test_a_wide_table_with_merged_cells_is_left_whole():
     body = lxml.html.fromstring("<div><table><tr><th colspan='2'>a</th>" + "<th>b</th>" * 9 + "</tr><tr>" + "<td>c</td>" * 10 + "</tr></table></div>")
     ed.split_wide(body)
