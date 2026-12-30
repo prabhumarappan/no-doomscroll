@@ -1337,14 +1337,19 @@ def test_a_browser_also_gets_a_wide_table_whole(tmp_path):
 def test_the_whole_table_is_uploaded_to_the_page_but_not_in_the_book(monkeypatch):
     path = ed.DATA / "editions" / "2026-12-25.epub"
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = article_with(PROSE + "<table><tr>" + "".join(f"<td>c{i}</td>" for i in range(16)) + "</tr></table>" + PROSE)
+    body = article_with(PROSE + "<table><tr>" + "".join(f"<td>c{i}</td>" for i in range(16)) + "</tr></table>Loose words.<p>After.</p>" + PROSE)
     ed.write_epub("2026-12-25", [{"title": "T", "source": "S", "url": "https://a.example/", "minutes": 1, "body": body, "images": {}}], [], path)
     sent = {}
     monkeypatch.setenv("EDITION_URL", "https://daily.example")
     monkeypatch.setattr(ed, "send", lambda address, body=None, *a, **k: sent.update({address.rsplit("/", 1)[-1]: body}) or ({}, b""))
     ed.upload()
     assert b'class="whole"' in sent["article1.xhtml"] and sent["edition.epub"] == path.read_bytes()
-    assert b"whole" not in zipfile.ZipFile(path).read("OEBPS/article1.xhtml") and b'class="whole"' not in sent["feed.xml"]
+    assert b"whole" not in zipfile.ZipFile(path).read("OEBPS/article1.xhtml")
+    content = etree.fromstring(sent["feed.xml"]).findtext(".//{*}entry/{*}content")
+    feed = lxml.html.fromstring(content)
+    table, = feed.iter("table")
+    assert cells(table) == [[f"c{i}" for i in range(16)]] and table.getparent().get("style") == "overflow-x:auto"
+    assert content.count("Loose words.") == content.count("After.") == 1
 
 
 def test_a_wide_table_with_merged_cells_is_left_whole():
