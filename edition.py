@@ -470,11 +470,41 @@ def split_wide(body):
                 for n, cell in enumerate([c for c in row if c.tag in ("td", "th")]):
                     if n and not first <= n < first + each:
                         row.remove(cell)
+            part.set("class", "part more" if first > 1 else "part")
             if first > 1:
                 part.tail, table.tail = table.tail, None
                 for caption in part.findall("caption"):
                     part.remove(caption)
                 table.addnext(part)
+
+
+WIDE_CSS = """.whole{display:none}
+@media (min-width:700px){.part{display:none}.whole{display:block;width:max-content;max-width:calc(100vw - 1em);overflow-x:auto;
+position:relative;left:50%;transform:translateX(-50%)}.whole table{font-size:.7em}}"""
+
+
+def for_browser(raw):
+    """An edition's page for a browser: tables that split_wide cut are also there whole, for screens with the room.
+    The book itself has only the parts, as an e-reader may ignore the rule that hides one or the other."""
+    if b'class="part"' not in raw:
+        return raw
+    root = etree.fromstring(raw)
+    tag = lambda name: "{http://www.w3.org/1999/xhtml}" + name
+    cells = lambda row: [c for c in row if c.tag in (tag("td"), tag("th"))]
+    for table in root.xpath("//*[@class='part']"):
+        whole = etree.Element(tag("div"), {"class": "whole"})
+        joined = copy.deepcopy(table)
+        joined.tail = None
+        del joined.attrib["class"]
+        whole.append(joined)
+        part = table.getnext()
+        while part is not None and part.get("class") == "part more":
+            for row, more in zip(joined.iter(tag("tr")), part.iter(tag("tr"))):
+                row.extend(copy.deepcopy(cells(more)[1:]))
+            part = part.getnext()
+        table.addprevious(whole)
+    etree.SubElement(root.find(tag("head")), tag("style")).text = WIDE_CSS
+    return etree.tostring(root, encoding="utf-8", xml_declaration=True, doctype="<!DOCTYPE html>")
 
 
 def shrink(raw):
@@ -978,6 +1008,8 @@ def upload():
                 if name in there:
                     continue
                 body = b"" if name == "done" else path.read_bytes() if name == "edition.epub" else z.read(f"OEBPS/{name}")
+                if name.endswith(".xhtml"):
+                    body = for_browser(body)
                 send(f"{target}/{name}", body)
                 with con:
                     con.execute("insert or ignore into uploads values(?,?)", (target, name))
@@ -1311,7 +1343,8 @@ class Handler(BaseHTTPRequestHandler):
             with zipfile.ZipFile(DATA / "editions" / f"{m[1]}.epub") as z:
                 kind = TYPES.get(m[2].rsplit(".", 1)[-1])
                 if kind and f"OEBPS/{m[2]}" in z.namelist():
-                    return self.reply(z.read(f"OEBPS/{m[2]}"), kind)
+                    body = z.read(f"OEBPS/{m[2]}")
+                    return self.reply(for_browser(body) if m[2].endswith(".xhtml") else body, kind)
         self.reply(page("Not found", "<h1>Not found</h1>"), status=404)
 
     do_HEAD = do_GET

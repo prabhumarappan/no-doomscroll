@@ -47,6 +47,7 @@
 
 - SVG pictures are turned into PNG with resvg: a wheel with no system libraries, which runs no scripts and fetches nothing. Scripts and links to outside files are taken out first anyway. Without fonts it leaves text out silently, so a test letter is drawn first and the picture is dropped, as before, if that fails.
 - Tables over 7 columns are cut into several, each with the first column repeated. Scrolling sideways doesn't work on an e-reader, and smaller type was unreadable. The reading time counts the table once.
+- Web pages also hold each cut table whole, shown from 700px (iPad, laptop) in place of the parts. It is added when a page is uploaded or served, so the EPUB, which KOReader downloads, has only the parts.
 - Table type is .75em with .3em padding: at .85em KOReader (1236x1648, 300 dpi) broke words inside narrow columns, and `white-space:nowrap` doesn't stop it there. Headings are set left because KOReader justifies them otherwise.
 
 ## Surprises / gotchas
