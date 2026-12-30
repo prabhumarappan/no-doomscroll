@@ -383,9 +383,66 @@ async function forms(request, env, url) {
   return sourcesForm(text, "Saved. It counts from the next edition.");
 }
 
+// ---------- the morning timer ----------
+// GitHub's own schedule can be hours late, so this starts the job on time. That schedule stays as the backup: a job that
+// finds today's edition already made does nothing.
+
+const JOB = "https://api.github.com/repos/prabhumarappan/no-doomscroll/actions/workflows/edition.yml/dispatches";
+const newYork = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", hourCycle: "h23",
+  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit" });
+
+function newYorkTime(when) {
+  const part = Object.fromEntries(newYork.formatToParts(when).map(({ type, value }) => [type, value]));
+  return { day: `${part.year}-${part.month}-${part.day}`, hour: +part.hour };
+}
+
+/** Tells a new key from the one a problem was noted for, without keeping the key. */
+async function keyMark(key) {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`job key ${key}`));
+  return [...new Uint8Array(hash).slice(0, 6)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Start the job on GitHub, and note for the home page how that went. The key goes to GitHub and nowhere else. */
+async function startJob(env, task) {
+  const key = env.GITHUB_JOB_KEY?.trim();
+  if (!key) return { trouble: "missing" };
+  const result = { key: await keyMark(key), at: new Date().toISOString() };
+  try {
+    const r = await fetch(JOB, {
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(20000),
+      headers: { Authorization: `Bearer ${key}`, Accept: "application/vnd.github+json", "Content-Type": "application/json",
+        "User-Agent": "daily-edition", "X-GitHub-Api-Version": "2022-11-28" },
+      body: JSON.stringify({ ref: "main", inputs: { task } }),
+    });
+    await r.body?.cancel();
+    result.status = r.status;
+    if (!r.ok) result.trouble = [401, 403, 404].includes(r.status) ? "refused" : "failed";
+    const ends = r.headers.get("github-authentication-token-expiration")?.match(/^\d{4}-\d\d-\d\d/);
+    if (ends) result.ends = ends[0];
+  } catch {
+    result.trouble = "failed";
+  }
+  await env.EDITIONS.put("timer", JSON.stringify(result));
+  return result;
+}
+
+/** What the reader should know about the timer, if anything. */
+async function timerNote(env) {
+  const late = "Until then, editions may come hours late.", key = env.GITHUB_JOB_KEY?.trim();
+  if (!key) return `The morning timer has no GitHub key yet. ${late}`;
+  const last = JSON.parse(await env.EDITIONS.get("timer") ?? "{}");
+  if (last.key !== await keyMark(key)) return "";       // a new key, not tried yet
+  if (last.trouble === "refused") return `GitHub refused the morning timer's key. It needs a new one. ${late}`;
+  if (last.trouble) return "The morning timer couldn't start the last edition on GitHub. It tries again tomorrow.";
+  const days = last.ends ? Math.ceil((Date.parse(last.ends) - Date.now()) / 86400000) : Infinity;
+  if (days <= 0) return `The morning timer's GitHub key has expired. It needs a new one. ${late}`;
+  return days <= 14 ? `The morning timer's GitHub key expires on ${title(last.ends)}. It needs a new one before then.` : "";
+}
+
 async function home(env) {
+  const note = await timerNote(env).catch(() => "");    // never keeps the editions from being read
   const list = (await editions(env)).map(({ day }) => `<a href="/read/${day}/front.xhtml">${title(day)}</a>`);
-  return page("Daily Edition", "<h1>Daily Edition</h1>" + (list.length
+  return page("Daily Edition", "<h1>Daily Edition</h1>" + (note && `<p><strong>${note}</strong></p>`) + (list.length
     ? `<h2>${list[0]}</h2><h3>Earlier</h3>` + list.slice(1).map((a) => `<p>${a}</p>`).join("")
     : "<p>The first edition hasn't arrived yet.</p>") +
     '<hr><p><a href="/save">Save an article for tomorrow</a> · <a href="/saved">Saved articles</a> · <a href="/sources">Sources</a></p>' +
@@ -478,6 +535,10 @@ async function kept(request, env, path) {
     await kv.delete(`inbox:${m[1]}`);
     return reply("Taken", "text/plain");
   }
+  if (ask === "POST rehearsal") {                 // tries the timer's key; the job it starts changes nothing
+    const { trouble = null, status = null, ends = null } = await startJob(env, "rehearse");
+    return reply(JSON.stringify({ trouble, status, ends }), "application/json", trouble ? 502 : 200);
+  }
   if (ask === "GET editions") return reply(JSON.stringify((await editions(env)).map((e) => e.day)), "application/json");
   if ((m = ask.match(new RegExp(`^GET ${DATE}/edition\\.epub$`)))) {
     const book = await stored(env, m[1], "edition.epub");
@@ -509,6 +570,11 @@ async function upload(request, env, path) {
 }
 
 export default {
+  /** At 4:17 and again at 4:42 in New York, if today's edition isn't here. */
+  async scheduled({ scheduledTime }, env) {
+    const { day, hour } = newYorkTime(scheduledTime);
+    if (hour === 4 && !await env.EDITIONS.get(`edition:${day}`)) await startJob(env, "make");
+  },
   async fetch(request, env) {
     const url = new URL(request.url), path = url.pathname;
     if (url.protocol === "http:" && !["localhost", "127.0.0.1"].includes(url.hostname)) {

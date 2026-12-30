@@ -5,6 +5,10 @@ compatibility_date = "2026-04-01"
 workers_dev = true
 preview_urls = false
 
+# The morning timer. These are UTC: 4:17 and 4:42 in New York, in summer and in winter. The Worker ignores the wrong pair.
+[triggers]
+crons = ["17,42 8,9 * * *"]
+
 [[kv_namespaces]]
 binding = "EDITIONS"
 id = "7f069eb547704c23ba697761ccca8b20"
